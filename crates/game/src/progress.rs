@@ -58,6 +58,7 @@ pub struct Slot {
     pub left: bool,
     pub eco: bool,
     pub shuffle: bool,
+    pub played_tournament: bool,
     pub look: Look,
     pub cups: u32,
     pub best: BTreeMap<String, u32>,
@@ -78,6 +79,7 @@ impl Default for Slot {
             left: false,
             eco: false,
             shuffle: false,
+            played_tournament: false,
             look: Look::default(),
             cups: 0,
             best: BTreeMap::new(),
@@ -89,6 +91,9 @@ impl Default for Slot {
     }
 }
 impl Slot {
+    pub fn can_shuffle(&self) -> bool {
+        self.shuffle && (self.played_tournament || self.cups > 0 || self.last_cup > 0)
+    }
     pub fn sound_mode(&self) -> SoundMode {
         match (self.sound, self.race_sounds) {
             (false, _) => SoundMode::Off,
@@ -143,6 +148,7 @@ impl Slot {
             return;
         }
         self.last_result = id;
+        self.played_tournament |= s.kind == PlayKind::Tournament;
         let i = s.arena as usize;
         if matches!(s.outcome, RoundOutcome::Lost(_) | RoundOutcome::Nobody) {
             self.defeats[i] = self.defeats[i].saturating_add(1);

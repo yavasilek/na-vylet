@@ -127,7 +127,15 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 if a == Act::Preview && g.input.next.tap {
                     return;
                 }
-                if matches!(a, Act::Jump | Act::Preview) {
+                if a == Act::Jump && g.session.penta_state().is_some() {
+                    // A penta jump is a normal discrete contact. Retain the
+                    // finger until release, including across a leg boundary.
+                    if g.input.stick.is_none() {
+                        g.input.stick = Some(t);
+                        g.input.next.held = true;
+                        penta_input(g, 0);
+                    }
+                } else if matches!(a, Act::Jump | Act::Preview) {
                     g.start();
                     g.act(a);
                 } else if g.input.press.is_none() {
@@ -167,6 +175,10 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         let index = floor::View::new(g.area, state.size).pick(local)?;
                         Some((state.wave, index))
                     });
+                    return;
+                }
+                if arena == Arena::Pentasprint {
+                    penta_input(g, if local.x < g.area.size.x * 0.5 { -1 } else { 1 });
                     return;
                 }
                 g.input.next.tap = true;
@@ -220,6 +232,18 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
             g.input = default();
             g.pause();
         }
+    }
+}
+fn penta_input(g: &mut Game, side: i8) {
+    use rules::PentaStage::*;
+    if let Some(state) = g.session.penta_state()
+        && state.armed
+        && !g.input.next.tap
+        && !state.transition
+        && (state.stage == Rope || (state.stage == Choice && side != 0))
+    {
+        g.input.next.tap = true;
+        g.input.next.side = if state.stage == Choice { side } else { 0 };
     }
 }
 fn bridge_input(g: &mut Game, side: i8) {
@@ -374,6 +398,10 @@ pub fn step(
             g.start();
             if g.session.arena == Arena::MemoryBridge {
                 bridge_input(g, side);
+            } else if g.session.arena == Arena::Pentasprint {
+                if keys.just_pressed(Space) || side != 0 {
+                    penta_input(g, side);
+                }
             } else if keys.just_pressed(Space) || side != 0 {
                 g.input.next.tap = true;
                 g.input.next.side = side;

@@ -180,6 +180,7 @@ mod jump;
 mod lava;
 mod maze;
 mod penta;
+pub use penta::{PentaStage, PentaState};
 mod session;
 mod signal;
 pub use session::{CourseCue, Session};

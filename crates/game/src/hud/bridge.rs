@@ -2,7 +2,7 @@ use super::*;
 use rules::{BridgePhase, BridgeState};
 
 impl Canvas<'_> {
-    fn arrow(&mut self, x: f32, y: f32, side: i8, color: u32) {
+    pub(super) fn arrow(&mut self, x: f32, y: f32, side: i8, color: u32) {
         let d = side as f32;
         self.bar(rect(x, y, 23., 4.), color, 0.);
         for sign in [-1., 1.] {

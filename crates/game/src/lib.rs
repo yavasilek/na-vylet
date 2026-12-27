@@ -130,6 +130,7 @@ struct Game {
     events: Vec<sound::Cue>,
     last_cue: Option<rules::CourseCue>,
     help: bool,
+    help_declined: Option<Arena>,
     timer: bool,
     ghost: Option<rules::Ghost>,
     page: usize,
@@ -163,6 +164,7 @@ impl Game {
             events: vec![],
             last_cue: None,
             help: false,
+            help_declined: None,
             timer: false,
             ghost: None,
             page: 0,
@@ -192,6 +194,9 @@ impl Game {
         self.velocity.get(i).copied().unwrap_or_default()
     }
     fn go(&mut self, screen: Screen) {
+        if screen == Screen::Home {
+            self.help_declined = None;
+        }
         if self.screen == Screen::Updates && screen != Screen::Updates {
             self.updater.leave();
         }
@@ -235,6 +240,9 @@ impl Game {
         (t.as_nanos() as u64) ^ self.store.data.serial.wrapping_mul(0x1a97651)
     }
     fn ready(&mut self) {
+        if self.help_declined != Some(self.session.arena) {
+            self.help_declined = None;
+        }
         self.ghost = None;
         self.prior.clear();
         self.velocity.clear();
@@ -247,11 +255,7 @@ impl Game {
         let seed = self.fresh();
         let slot = self.store.slot();
         self.league = self.store.data.serial;
-        self.session = Session::tournament(
-            slot.level,
-            seed,
-            stage() >= 5 && slot.shuffle && slot.last_result > 0,
-        );
+        self.session = Session::tournament(slot.level, seed, stage() >= 5 && slot.can_shuffle());
         self.ready();
     }
     fn best_ghost(&self, a: Arena) -> Option<&rules::Ghost> {
@@ -296,7 +300,23 @@ impl Game {
             Result | Quit | Slots | Settings | Select(_) => self.go(Home),
         }
     }
+    fn offer_help(&self) -> bool {
+        let s = &self.session;
+        matches!(s.outcome, Outcome::Lost(_) | Outcome::Nobody)
+            && !s.assistance
+            && self.help_declined != Some(s.arena)
+            && self.store.slot().defeats[s.arena as usize] >= 2
+    }
     fn act(&mut self, action: Act) {
+        if self.screen == Screen::Result
+            && self.offer_help()
+            && matches!(
+                action,
+                Act::Repeat | Act::Other | Act::Practice | Act::Checkpoint
+            )
+        {
+            self.help_declined = Some(self.session.arena);
+        }
         match action {
             Act::Go(screen) => self.go(screen),
             Act::Back => self.back(),

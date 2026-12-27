@@ -415,6 +415,10 @@ pub(crate) fn publish(release: &Release, dir: &Path) -> Result<()> {
         "Проверяем опубликованный выпуск https://github.com/{REPO}/releases/tag/{}",
         release.tag
     );
+    // The anonymous latest endpoint can still point at the previous tag
+    // immediately after PATCH. Let the public view settle, then enforce
+    // the same complete manifest, APK and checksum checks.
+    std::thread::sleep(std::time::Duration::from_secs(10));
     updater::verify_published(&manifest)?;
     println!(
         "Анонимно проверены latest и вложения. Копия сверки хранится в {}",

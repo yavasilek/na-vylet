@@ -146,7 +146,10 @@ impl Session {
                 ctx.choose(60, 50),
             ),
             ArenaId::SymbolFloor => (Course::Floor(floor::Floor::new(ctx, &mut runners)), 0),
-            ArenaId::Pentasprint => (Course::Penta(penta::Penta::new(ctx)), ctx.choose(70, 55)),
+            ArenaId::Pentasprint => (
+                Course::Penta(penta::Penta::new(ctx, &mut runners)),
+                ctx.choose(70, 55),
+            ),
         };
         let checkpoint =
             (arena == ArenaId::LavaRise && kind == PlayKind::Training).then(|| Snapshot {
@@ -270,7 +273,9 @@ impl Session {
                 0.
             };
         }
-        input.side = input.side.signum();
+        if self.arena != ArenaId::Pentasprint {
+            input.side = input.side.signum();
+        }
         self.advance(input);
         if self.kind == PlayKind::Training {
             self.recording.sample(&self.runners[0], self.tick);
@@ -463,6 +468,12 @@ impl Session {
         };
         Some(floor.state(self.ctx(), &self.runners[0]))
     }
+    pub fn penta_state(&self) -> Option<PentaState> {
+        let Course::Penta(penta) = &self.course else {
+            return None;
+        };
+        Some(penta.state(self.ctx(), &self.runners[0]))
+    }
     pub fn sweep_step_radians(&self) -> f32 {
         match &self.course {
             Course::Sweep(t) => t.step_radians(self.tick),
@@ -516,7 +527,7 @@ impl Session {
             Course::Rope(t) => t.parts(ctx, r, parts),
             Course::Maze(t) => t.parts(ctx, r, parts),
             Course::Floor(t) => t.parts(ctx, parts),
-            Course::Penta(t) => t.parts(ctx, r, parts),
+            Course::Penta(t) => t.parts(ctx, parts),
         }
     }
 }

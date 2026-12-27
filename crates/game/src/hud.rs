@@ -1,5 +1,6 @@
 use super::*;
 mod bridge;
+mod penta;
 mod records;
 mod tiles;
 use bevy::ui::widget::ImageNode;
@@ -443,6 +444,7 @@ impl Canvas<'_> {
         self.text(rect(80., 52., 130., 27.), race, 18., WHITE);
         let sec = s.seconds_left();
         let tiles = s.floor_state();
+        let penta = s.penta_state();
         let time = if let Some(board) = &tiles {
             let tenths = (board.remaining * 10).div_ceil(rules::HZ);
             format!("{},{} с", tenths / 10, tenths % 10)
@@ -474,15 +476,20 @@ impl Canvas<'_> {
         if let Some(state) = &tiles {
             self.tiles(state, ready);
         }
-        if ready && tiles.is_none() {
+        if let Some(state) = penta {
+            self.penta(state, ready, left);
+        }
+        if ready && tiles.is_none() && penta.is_none() {
             let goal = if training {
-                s.arena.title()
+                s.arena.title().to_string()
             } else if s.arena == Arena::SweepFinal {
-                "Останься последним"
-            } else if s.cap == 8 {
-                "Успей в восьмёрку"
+                "Останься последним".to_string()
             } else {
-                "Успей в четвёрку"
+                match s.cap {
+                    8 => "Успей в восьмёрку".to_owned(),
+                    4 => "Успей в четвёрку".to_owned(),
+                    n => format!("Мест в отборе   •   {n}"),
+                }
             };
             let gx = if minimal { w - 165. } else { x };
             self.panel(rect(gx, 109., 313., 47.), NAVY, 17.);
@@ -510,7 +517,7 @@ impl Canvas<'_> {
             || hint.contains("Стоп")
             || hint.contains("близко")
             || hint.contains("Прыгай");
-        if show && tiles.is_none() {
+        if show && tiles.is_none() && penta.is_none() {
             let width = if reaction || minimal { 235. } else { 285. };
             let hy = if reaction && !minimal { h - 134. } else { py };
             let hx = if minimal {
@@ -537,7 +544,7 @@ impl Canvas<'_> {
                 if alert || slot.contrast { GOLD } else { WHITE },
             );
         }
-        if reaction || s.arena == Arena::Pentasprint {
+        if reaction {
             let x = if left { 64. } else { w - 64. };
             let now = s.course_cue() == Some(rules::CourseCue::Jump);
             self.button(
@@ -548,6 +555,12 @@ impl Canvas<'_> {
             );
         }
         if let Some(t) = g.input.stick {
+            if penta.is_some_and(|p| {
+                p.stage != rules::PentaStage::Wall
+                    && !(p.transition && p.next == Some(rules::PentaStage::Wall))
+            }) {
+                return;
+            }
             if tiles.is_some() && t.start.distance(t.at) <= 62. * 0.12 {
                 return;
             }
@@ -558,7 +571,7 @@ impl Canvas<'_> {
             );
             let p = t.start + (t.at - t.start).clamp_length_max(62.);
             self.layer(rect(p.x, p.y, 55., 55.), Paint::Block(WHITE, 29., 0.72), 0.);
-        } else if ready && !reaction && tiles.is_none() {
+        } else if ready && !reaction && tiles.is_none() && penta.is_none() {
             let tx = if left { w - 44. } else { 44. };
             let ty = if minimal { h - 43. } else { h - 65. };
             let phase = if slot.calm { 0. } else { g.clock * 4. };
@@ -970,7 +983,8 @@ impl Canvas<'_> {
                     Outcome::Champion if stage() >= 3 => "Ты чемпион!",
                     Outcome::Rematch => "Ещё один круг",
                     Outcome::Completed => "Пройдено!",
-                    _ if s.round == 1 => "Восьмёрка!",
+                    _ if s.round == 1 && s.qualified.len() == 8 => "Восьмёрка!",
+                    _ if s.round == 1 => "Дальше!",
                     _ => "В финал!",
                 };
                 self.text(rect(x, top + 69., w, 39.), s.arena.title(), 20., MINT);
@@ -981,7 +995,9 @@ impl Canvas<'_> {
                     if lost { WHITE } else { GOLD },
                 );
                 let me = &s.runners[0];
-                let result = if let Some(bridge) = s.bridge_state() {
+                let result = if s.outcome == Outcome::Rematch {
+                    format!("Переигровка   •   Осталось {}", s.qualified.len())
+                } else if let Some(bridge) = s.bridge_state() {
                     format!(
                         "Плит пройдено  {}/{}   •   {:.1} с",
                         bridge.passed,
@@ -993,11 +1009,28 @@ impl Canvas<'_> {
                         "Продержался  {:.1} с",
                         me.out_tick.unwrap_or(s.tick) as f32 / 60.
                     )
+                } else if lost && let Some(state) = s.penta_state() {
+                    format!(
+                        "Этап {} из 5   •   {:.1} с",
+                        state.leg,
+                        me.out_tick.unwrap_or(s.tick) as f32 / 60.
+                    )
+                } else if lost && let Some(state) = s.floor_state() {
+                    format!(
+                        "Волна {}   •   {:.1} с",
+                        state.wave,
+                        me.out_tick.unwrap_or(s.tick) as f32 / 60.
+                    )
                 } else if lost {
                     format!(
                         "Дистанция {:.1} м   •   {:.1} с",
                         me.s.max(0.),
                         me.out_tick.unwrap_or(s.tick) as f32 / 60.
+                    )
+                } else if s.kind == Kind::Training {
+                    format!(
+                        "Время   •   {:.2} с",
+                        me.finish_tick.unwrap_or(s.tick) as f32 / 60.
                     )
                 } else {
                     format!(
@@ -1028,7 +1061,7 @@ impl Canvas<'_> {
                         let shift = if idx.is_none() { 20. * t } else { 0. };
                         let cx = x + first * (1. - k) + off * k;
                         let bg = if r.id == 17 {
-                            GOLD
+                            p.look.player_color()
                         } else if idx.is_none() {
                             PINK
                         } else {
@@ -1036,11 +1069,18 @@ impl Canvas<'_> {
                         };
                         let rw = (w / total - 3.).min(37.) * (1. - k) + 37. * k;
                         self.panel(rect(cx, top + 251. + shift, rw, 34.), bg, 8.);
+                        if idx.is_some() && r.id != 17 {
+                            self.panel(
+                                rect(cx, top + 267., rw * 0.74, 4.),
+                                world::rival_color(r.id, p.look.player_color()),
+                                2.,
+                            );
+                        }
                         self.text(
                             rect(cx, top + 251. + shift, rw, 34.),
                             format!("{:02}", r.id),
                             19.,
-                            if r.id == 17 { NAVY } else { WHITE },
+                            if r.id == 17 { DARK } else { WHITE },
                         );
                     }
                     self.text(
@@ -1052,6 +1092,18 @@ impl Canvas<'_> {
                 } else {
                     let tip = if s.outcome == Outcome::Lost(rules::LossReason::Accuracy) {
                         "В серии важна точность прыжка"
+                    } else if let Outcome::Lost(reason) = s.outcome
+                        && s.arena == Arena::Pentasprint
+                    {
+                        use rules::LossReason::*;
+                        match reason {
+                            Wall => "Веди палец в сторону прохода",
+                            Rope => "Прыгай по сигналу «Сейчас!»",
+                            Glass => "Коснись стороны со стрелкой",
+                            Red => "На жёлтом отпусти палец",
+                            Places => "Стартуй сразу на зелёный",
+                            _ => "На зелёный держи палец",
+                        }
                     } else if lost {
                         [
                             "Веди героя к жёлтым стрелкам",
@@ -1088,19 +1140,33 @@ impl Canvas<'_> {
                     if next { Act::Next } else { Act::Repeat },
                     GOLD,
                 );
-                if s.kind == Kind::Tournament && lost {
+                let checkpoint = lost && s.kind == Kind::Training && s.arena == Arena::LavaRise;
+                if checkpoint && g.offer_help() {
+                    self.button(
+                        rect(x - w * 0.25, bottom - 151., w * 0.5 - 5., 62.),
+                        "Новая трасса",
+                        Act::Other,
+                        CARD,
+                    );
+                    self.button(
+                        rect(x + w * 0.25, bottom - 151., w * 0.5 - 5., 62.),
+                        "С точки",
+                        Act::Checkpoint,
+                        CARD,
+                    );
+                } else if s.kind == Kind::Tournament && lost {
                     self.action(bottom - 151., "Потренироваться", Act::Practice, CARD);
                 } else if s.kind == Kind::Training {
                     self.action(bottom - 151., "Новая трасса", Act::Other, CARD);
                 }
-                if lost && p.defeats[s.arena as usize] >= 2 {
+                if g.offer_help() {
                     self.action(
                         bottom - 80.,
                         "Тренировка с подсказкой",
                         Act::StartHelp,
                         MINT,
                     );
-                } else if lost && s.kind == Kind::Training && s.arena == Arena::LavaRise {
+                } else if checkpoint {
                     self.action(bottom - 80., "С контрольной точки", Act::Checkpoint, CARD);
                 }
                 self.action(bottom, "В меню", Act::Back, CARD);
@@ -1252,6 +1318,7 @@ mod tests {
     use super::*;
     use bevy::input::touch::TouchPhase::{Canceled, Ended, Moved, Started};
 
+    mod tournament;
     mod upgrade;
 
     fn isolated() -> (Game, tempfile::TempDir) {

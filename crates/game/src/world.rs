@@ -9,7 +9,10 @@ use std::{
 
 mod maze;
 mod motion;
+mod rivals;
 mod tiles;
+
+pub(super) use rivals::rival_color;
 
 const INK: u32 = 0x231640;
 const SHADOW: u32 = 0x100c38;
@@ -18,10 +21,6 @@ const MINT: u32 = 0x21edff;
 const WHITE: u32 = 0xffffff;
 const BLUE: u32 = 0x285de9;
 const HOT: u32 = 0xee2483;
-const HEROES: [u32; 11] = [
-    0x0be0ff, 0xff426d, 0x9841f5, 0x2befaf, 0xff722d, 0x329aff, 0xe023ca, 0x36c868, 0xa1ef49,
-    0x9582ff, 0xf53851,
-];
 const ID: Quat = Quat::IDENTITY;
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
@@ -51,6 +50,7 @@ pub struct Field {
     parts: Vec<Part>,
     maze_walls: Vec<Part>,
     motion: Vec<Motion>,
+    exit_clock: rivals::ExitClock,
     track: Option<(u8, bool)>,
     eco: bool,
     lava: Handle<stadium::Lava>,
@@ -524,6 +524,7 @@ pub fn setup(
         parts: vec![],
         maze_walls: vec![],
         motion: vec![],
+        exit_clock: default(),
         track: None,
         eco: false,
         lava,
@@ -673,6 +674,7 @@ pub fn draw(
         }
     }
     let want = camera(&g, pos, aspect, &f.parts);
+    let new_start = f.scene != g.scene && g.prior.is_empty();
     let snap = f.scene != g.scene
         || f.view.translation.distance(want.translation) > 4.
         || s.arena == ArenaId::SymbolFloor;
@@ -833,48 +835,39 @@ pub fn draw(
             }
         }
         let time = s.tick as f32 / rules::HZ as f32 + g.accumulator as f32;
-        if g.screen == Screen::Ready || f.motion.len() != s.runners.len() {
+        if new_start || g.screen == Screen::Ready || f.motion.len() != s.runners.len() {
             f.motion.clear();
             f.motion
                 .extend((0..s.runners.len()).map(|i| Motion::new(time, i as f32)));
         }
+        let player_color = slot.look.player_color();
+        let animate_exits = s.kind == rules::PlayKind::Tournament
+            && !slot.calm
+            && !waiting
+            && matches!(g.screen, Screen::Run | Screen::Pause | Screen::Abandon);
+        let fraction = f.exit_clock.fraction(s.tick, g.accumulator);
+        let departure = |r: &rules::Runner| rivals::departure(r, s.tick, fraction, animate_exits);
         for (i, r) in s.runners.iter().enumerate() {
             let mut p = g.position(i);
-            if i != 0 && (!r.alive || r.finished) {
-                continue;
-            }
-            if floor.is_some() && i != 0 {
-                // Compact competitors leave the centre of each symbol visible.
-                b.at(
-                    p + v(
-                        (i % 3) as f32 * 0.215 - 0.215,
-                        0.14,
-                        0.53 + 0.09 * (i % 2) as f32,
-                    ),
-                    ID,
-                );
-                b.ball(Vec3::ZERO, Vec3::splat(0.234), INK);
-                b.ball(Vec3::Y * 0.065, Vec3::splat(0.184), HEROES[(i - 1) % 11]);
-                continue;
-            }
-            // Keep the decision rows clear. Compact rival markers retain
-            // longitudinal progress without disclosing a memorised lane.
-            if bridge && i != 0 {
-                if (p.z - pos.z).abs() < 7. {
-                    let lane = if i % 2 == 0 { -1. } else { 1. };
-                    let track = ((i - 1) / 2) as f32;
-                    b.at(v(lane * (2.165 + track * 0.185), 0.06, p.z), ID);
-                    b.ball(Vec3::ZERO, Vec3::splat(0.19), INK);
-                    b.ball(Vec3::Y * 0.06, Vec3::splat(0.143), HEROES[(i - 1) % 11]);
+            let (accent, exit) = if i == 0 {
+                (player_color, 0.)
+            } else {
+                let Some(exit) = departure(r) else {
+                    continue;
+                };
+                let accent = rival_color(r.id, player_color);
+                if bridge || floor.is_some() {
+                    rivals::marker(&mut b, i, p, bridge.then_some(p.z - pos.z), accent, exit);
+                    continue;
                 }
-                continue;
-            }
+                (accent, exit)
+            };
             let clearance = (p.y - r.ground).max(0.);
-            if g.screen == Screen::Run {
+            if g.screen == Screen::Run && r.alive {
                 f.motion[i].advance(time, g.velocity(i), clearance);
             }
             let mut motion = f.motion[i];
-            if r.finished || !r.alive {
+            if r.finished || (i == 0 && !r.alive) {
                 motion = motion.standing();
             }
             if slot.calm {
@@ -884,35 +877,42 @@ pub fn draw(
             }
             let ready = (1. - r.s / 4.).clamp(0., 1.);
             if i != 0
+                && ready > 0.
                 && matches!(
                     s.arena,
                     ArenaId::LavaRise | ArenaId::StopGo | ArenaId::Pentasprint
                 )
             {
-                let row = (i - 1) / 4;
-                let col = (i - 1) % 4;
-                let offset = [-1.82, -0.81, 0.81, 1.82][col];
+                let (row, offset) = if s.arena == ArenaId::Pentasprint {
+                    // Enter each seeded lane from the same side of the grid.
+                    // Sorting by race number here would send rivals through
+                    // the player as the start formation dissolves.
+                    let rank = s.runners[1..]
+                        .iter()
+                        .filter(|other| other.x * p.x > 0. && other.x.abs() < p.x.abs())
+                        .count();
+                    (rank % 3, p.x.signum() * if rank < 3 { 0.81 } else { 1.82 })
+                } else {
+                    ((i - 1) / 4, [-1.82, -0.81, 0.81, 1.82][(i - 1) % 4])
+                };
                 p.x = p.x * (1. - ready) + offset * ready;
                 p.z -= (0.96 + row as f32 * 1.06) * ready;
             }
-            if !maze
-                && i != 0
-                && (p.x - pos.x).abs() < 0.55
-                && p.z >= pos.z - 0.35
-                && p.z - pos.z < 5.
-            {
-                continue;
+            let mut scale = 1. - exit;
+            if floor.is_some() {
+                scale *= 0.78;
+            } else if maze && i != 0 {
+                // Let the next rival grow into the gap as its neighbour leaves.
+                let gap = (0..i)
+                    .filter_map(|j| {
+                        departure(&s.runners[j]).map(|t| g.position(j).distance(p) + t * 1.1)
+                    })
+                    .fold(f32::INFINITY, f32::min);
+                scale *= maze::rival_scale(gap);
+            } else if !sweep && i != 0 {
+                scale *= rivals::track_scale(p, pos, f.view.translation);
             }
-            if !maze && i != 0 && p.z > f.view.translation.z + 1.5 {
-                continue;
-            }
-            if !maze
-                && i != 0
-                && p.z > pos.z
-                && (p.x - pos.x).abs() < 0.8
-                && p.z < pos.z + 4.6
-                && !matches!(s.arena, ArenaId::SweepFinal | ArenaId::SymbolFloor)
-            {
+            if scale < 0.002 {
                 continue;
             }
             let runner_start = b.items.len();
@@ -921,13 +921,7 @@ pub fn draw(
             } else {
                 motion.yaw
             };
-            let age = if r.alive { 0. } else { g.elapsed.min(0.6) };
-            let accent = if i == 0 {
-                slot.look.player_color()
-            } else {
-                HEROES[(i - 1) % 11]
-            };
-            if r.alive {
+            if r.alive || i != 0 {
                 // Match the ramp tangent at the rendered (interpolated) feet.
                 let (floor, tilt) = if s.arena == ArenaId::LavaRise {
                     let t = -p.z;
@@ -961,13 +955,22 @@ pub fn draw(
                         SHADOW,
                     );
                 }
-            } else {
-                p.y -= age * age * 4.;
-                motion.jump = 1.;
             }
+            let (lift, roll) = if r.alive {
+                (0., 0.)
+            } else if i == 0 {
+                let age = g.elapsed.min(0.6);
+                motion.jump = 1.;
+                (-age * age * 4., -age * 2.6)
+            } else {
+                // Keep the last running pose. A short hop shrinks into the
+                // point of elimination without crossing into another lane.
+                let tilt = if r.id.is_multiple_of(2) { 0.42 } else { -0.42 };
+                (0.74 * exit * (1. - exit), tilt * exit)
+            };
             b.at(
-                p,
-                Quat::from_rotation_y(angle) * Quat::from_rotation_z(-age * 2.6),
+                p + Vec3::Y * lift,
+                Quat::from_rotation_y(angle) * Quat::from_rotation_z(roll),
             );
             b.suit(
                 Pose {
@@ -990,20 +993,7 @@ pub fn draw(
                     b.ball(v(dx, 2.59, 0.), v(0.52, 0.06, 0.52), MINT);
                 }
             }
-            if floor.is_some() {
-                for item in &mut b.items[runner_start..] {
-                    item.tr.translation = p + (item.tr.translation - p) * 0.78;
-                    item.tr.scale *= 0.78;
-                }
-            }
-            if maze && i != 0 {
-                // Keep the hero and the first rival in a group readable.
-                // Scale about the feet instead of dropping a whole rig at a threshold.
-                let gap = (0..i)
-                    .filter(|&j| s.runners[j].active())
-                    .map(|j| g.position(j).distance(p))
-                    .fold(f32::INFINITY, f32::min);
-                let scale = maze::rival_scale(gap);
+            if scale < 1. {
                 for item in &mut b.items[runner_start..] {
                     item.tr.translation = p + (item.tr.translation - p) * scale;
                     item.tr.scale *= scale;

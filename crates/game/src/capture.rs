@@ -102,6 +102,10 @@ fn record(
         "floor-pair",
         "floor-sequence",
         "records",
+        "penta-wall",
+        "penta-choice",
+        "penta-jump",
+        "penta-stop",
     ];
     let end = if run.thumbs { 8 } else { modes.len() as u32 };
     if n >= end {
@@ -314,8 +318,42 @@ fn record(
                 }
             }
             23 => g.go(Screen::Records(Level::Rookie, false)),
+            24..=27 => {
+                use rules::PentaStage::*;
+                g.session = Session::training(Arena::Pentasprint, Level::Rookie, 27, 0);
+                g.ready();
+                let target = [Wall, Choice, Rope, Sprint][(n - 24) as usize];
+                loop {
+                    let state = g.session.penta_state().unwrap();
+                    let reached = match state.stage {
+                        Wall | Choice => state.progress >= 0.29,
+                        Rope => state.jump_now,
+                        Sprint => state.stop,
+                        _ => false,
+                    };
+                    if state.stage == target && reached {
+                        break;
+                    }
+                    let input = Input {
+                        held: matches!(state.stage, Launch | Sprint | Wall) && !state.stop,
+                        x: state.side as f32,
+                        tap: state.jump_now
+                            || state.stage == Choice && state.armed && state.chosen == 0,
+                        side: state.side,
+                        ..default()
+                    };
+                    g.session.step(input);
+                    assert!(g.session.tick < 2200 && g.session.outcome == Outcome::Running);
+                }
+                // Hold an exact tick during the automated capture.
+                g.start();
+            }
             _ => {}
         }
+    }
+    if (24..=27).contains(&n) {
+        // Cancel this frame's dt before the input system advances the clock.
+        g.accumulator = -time.delta_secs_f64();
     }
     if n == 2 && frame == 1 {
         let hint = g.session.hint();
