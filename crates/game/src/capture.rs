@@ -98,6 +98,10 @@ fn record(
         "bridge-ready",
         "palette",
         "final-jump",
+        "floor",
+        "floor-pair",
+        "floor-sequence",
+        "records",
     ];
     let end = if run.thumbs { 8 } else { modes.len() as u32 };
     if n >= end {
@@ -296,6 +300,20 @@ fn record(
                 }
                 g.input.next.tap = true;
             }
+            20..=22 => {
+                g.session = Session::training(
+                    Arena::SymbolFloor,
+                    if n == 20 { Level::Rookie } else { Level::Pro },
+                    72,
+                    (n - 20) as u8,
+                );
+                g.ready();
+                if n > 20 {
+                    g.start();
+                    g.input.next.tile = Some(2);
+                }
+            }
+            23 => g.go(Screen::Records(Level::Rookie, false)),
             _ => {}
         }
     }

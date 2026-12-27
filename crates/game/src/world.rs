@@ -9,6 +9,7 @@ use std::{
 
 mod maze;
 mod motion;
+mod tiles;
 
 const INK: u32 = 0x231640;
 const SHADOW: u32 = 0x100c38;
@@ -422,7 +423,7 @@ impl Brush<'_> {
             }
             Symbol(n) => {
                 let y = s.y * 0.5 + 0.023;
-                let col = [0xf8329a, 0xf9b017, 0x1163ec, 0x00ccaa][n as usize % 4];
+                let col = super::floor::COLORS[n as usize % 4];
                 self.cube(zero, s, col);
                 let r = s.x * 0.51;
                 let at = v(0., y, 0.);
@@ -568,7 +569,9 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
     }
     let (eye, target) = match s.arena {
         ArenaId::SweepFinal => (v(0., 10.2, 6.8) * span * 1.19, v(0., 0., 0.)),
-        ArenaId::SymbolFloor => (v(0., 9.6, 4.1) * span * 1.08, v(0., 0., 0.)),
+        ArenaId::SymbolFloor => {
+            return super::floor::View::new(g.area, s.floor_state().unwrap().size).camera;
+        }
         ArenaId::ChaseMaze => (pos + v(0., 10.8, 4.8) * span, pos + v(0., 0., -1.2)),
         ArenaId::MemoryBridge => {
             // Keep both upcoming rows between the top and bottom controls.
@@ -670,14 +673,16 @@ pub fn draw(
         }
     }
     let want = camera(&g, pos, aspect, &f.parts);
-    let snap = f.scene != g.scene || f.view.translation.distance(want.translation) > 4.;
+    let snap = f.scene != g.scene
+        || f.view.translation.distance(want.translation) > 4.
+        || s.arena == ArenaId::SymbolFloor;
     f.scene = g.scene;
     let (mut tr, mut projection, mut msaa) = cam.into_inner();
     let target_msaa = if f.eco { Msaa::Off } else { Msaa::Sample4 };
     if *msaa != target_msaa {
         *msaa = target_msaa;
     }
-    let fov = if aspect > 1.1 { 1.02 } else { 1.035 };
+    let fov = super::floor::fov(aspect);
     if let Projection::Perspective(p) = &mut *projection {
         p.fov = fov;
     }
@@ -756,6 +761,7 @@ pub fn draw(
         let bridge = s.arena == ArenaId::MemoryBridge;
         let sweep = s.arena == ArenaId::SweepFinal;
         let maze = s.arena == ArenaId::ChaseMaze;
+        let floor = s.floor_state();
         if maze {
             maze::draw(&mut b, &f.maze_walls, &f.parts, pos, f.view.translation);
         }
@@ -771,6 +777,11 @@ pub fn draw(
             0.
         };
         for mut part in f.parts.iter().copied() {
+            if let Some(board) = &floor
+                && tiles::draw(&mut b, board, &mut part)
+            {
+                continue;
+            }
             if maze && matches!(part.kind, PartKind::MazeWall | PartKind::Guide) {
                 continue;
             }
@@ -830,6 +841,20 @@ pub fn draw(
         for (i, r) in s.runners.iter().enumerate() {
             let mut p = g.position(i);
             if i != 0 && (!r.alive || r.finished) {
+                continue;
+            }
+            if floor.is_some() && i != 0 {
+                // Compact competitors leave the centre of each symbol visible.
+                b.at(
+                    p + v(
+                        (i % 3) as f32 * 0.215 - 0.215,
+                        0.14,
+                        0.53 + 0.09 * (i % 2) as f32,
+                    ),
+                    ID,
+                );
+                b.ball(Vec3::ZERO, Vec3::splat(0.234), INK);
+                b.ball(Vec3::Y * 0.065, Vec3::splat(0.184), HEROES[(i - 1) % 11]);
                 continue;
             }
             // Keep the decision rows clear. Compact rival markers retain
@@ -963,6 +988,12 @@ pub fn draw(
                 b.ball(v(0., 2.45, 0.), v(0.7, 0.26, 0.51), YELLOW);
                 for dx in [-0.45, 0.45] {
                     b.ball(v(dx, 2.59, 0.), v(0.52, 0.06, 0.52), MINT);
+                }
+            }
+            if floor.is_some() {
+                for item in &mut b.items[runner_start..] {
+                    item.tr.translation = p + (item.tr.translation - p) * 0.78;
+                    item.tr.scale *= 0.78;
                 }
             }
             if maze && i != 0 {

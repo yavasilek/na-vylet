@@ -118,16 +118,25 @@ impl Slot {
         }
     }
     pub fn record_key(&self, arena: ArenaId, assisted: bool) -> String {
+        Self::record_key_for(arena, self.level, assisted)
+    }
+    fn record_key_for(arena: ArenaId, level: Difficulty, assisted: bool) -> String {
         format!(
             "{}/{}/{}",
             arena.id(),
-            if self.level == Difficulty::Rookie {
+            if level == Difficulty::Rookie {
                 "start"
             } else {
                 "pro"
             },
             if assisted { "help" } else { "normal" }
         )
+    }
+    pub fn best_ticks(&self, arena: ArenaId, level: Difficulty, assisted: bool) -> Option<u32> {
+        self.best
+            .get(&Self::record_key_for(arena, level, assisted))
+            .copied()
+            .filter(|&ticks| ticks > 0)
     }
     pub fn record(&mut self, s: &Session, id: u64, tournament_id: u64, full: bool) {
         if id <= self.last_result || s.outcome == RoundOutcome::Running {
@@ -343,6 +352,48 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn records_are_specific_to_the_profile_arena_level_and_help() {
+        let mut data = Data::default();
+        let slot = &mut data.slots[0];
+        for (key, ticks) in [
+            ("lava_rise/start/normal", 2197),
+            ("lava_rise/start/help", 2160),
+            ("lava_rise/pro/normal", 1944),
+            ("lava_rise/pro/help", 1920),
+            ("memory_bridge/pro/help", 615),
+            ("stop_go/start/normal", 0),
+        ] {
+            slot.best.insert(key.into(), ticks);
+        }
+        let before = data.clone();
+        let [one, two] = &data.slots;
+        for (level, assisted, expected) in [
+            (Difficulty::Rookie, false, 2197),
+            (Difficulty::Rookie, true, 2160),
+            (Difficulty::Pro, false, 1944),
+            (Difficulty::Pro, true, 1920),
+        ] {
+            assert_eq!(
+                one.best_ticks(ArenaId::LavaRise, level, assisted),
+                Some(expected)
+            );
+            assert_eq!(two.best_ticks(ArenaId::LavaRise, level, assisted), None);
+        }
+        assert_eq!(
+            one.best_ticks(ArenaId::MemoryBridge, Difficulty::Pro, true),
+            Some(615)
+        );
+        assert_eq!(
+            one.best_ticks(ArenaId::MemoryBridge, Difficulty::Pro, false),
+            None
+        );
+        assert_eq!(
+            one.best_ticks(ArenaId::StopGo, Difficulty::Rookie, false),
+            None
+        );
+        assert_eq!(data, before);
+    }
     #[test]
     fn migration_preserves_two_profiles_and_selected_slot() {
         let dir = tempfile::tempdir().unwrap();

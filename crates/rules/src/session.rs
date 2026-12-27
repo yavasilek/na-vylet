@@ -457,6 +457,12 @@ impl Session {
             self.timer.then_some(self.limit),
         ))
     }
+    pub fn floor_state(&self) -> Option<FloorState> {
+        let Course::Floor(floor) = &self.course else {
+            return None;
+        };
+        Some(floor.state(self.ctx(), &self.runners[0]))
+    }
     pub fn sweep_step_radians(&self) -> f32 {
         match &self.course {
             Course::Sweep(t) => t.step_radians(self.tick),

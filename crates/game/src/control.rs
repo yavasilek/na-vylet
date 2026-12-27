@@ -9,6 +9,8 @@ use bevy::{
 #[derive(Clone, Copy)]
 pub struct Area {
     pub size: Vec2,
+    // Full perspective viewport in the same coordinates as HUD hit regions.
+    pub viewport: Rect,
     pub origin: Vec2,
     pub scale: f32,
     pub split: Option<(UVec2, UVec2)>,
@@ -17,6 +19,7 @@ impl Default for Area {
     fn default() -> Self {
         Self {
             size: Vec2::new(410., 800.),
+            viewport: Rect::new(0., 0., 410., 800.),
             origin: Vec2::ZERO,
             scale: 1.,
             split: None,
@@ -24,7 +27,7 @@ impl Default for Area {
     }
 }
 impl Area {
-    fn fit(window: &Window, insets: [u32; 4]) -> Self {
+    pub(super) fn fit(window: &Window, insets: [u32; 4]) -> Self {
         let [l, t, r, b] = insets.map(|x| x as f32 / window.scale_factor());
         let size = Vec2::new(window.width() - l - r, window.height() - t - b).max(Vec2::ONE);
         // Losing the surface can temporarily leave only a single pixel.
@@ -45,6 +48,11 @@ impl Area {
         };
         Self {
             size: size / scale,
+            viewport: if split.is_some() {
+                Rect::from_corners(Vec2::ZERO, size / scale)
+            } else {
+                Rect::from_corners(-Vec2::new(l, t) / scale, (size + Vec2::new(r, b)) / scale)
+            },
             origin: Vec2::new(l, t),
             scale,
             split,
@@ -67,6 +75,7 @@ pub struct Touch {
 #[derive(Default)]
 pub struct Controls {
     pub stick: Option<Touch>,
+    floor_press: Option<(u32, u8)>,
     pub press: Option<Touch>,
     pub next: Input,
     pub hint_until: f32,
@@ -150,6 +159,16 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     g.input.stick = Some(t);
                     g.input.next.held = true;
                 }
+                if arena == Arena::SymbolFloor {
+                    g.input.floor_press = g.session.floor_state().and_then(|state| {
+                        if state.remaining == 0 {
+                            return None;
+                        }
+                        let index = floor::View::new(g.area, state.size).pick(local)?;
+                        Some((state.wave, index))
+                    });
+                    return;
+                }
                 g.input.next.tap = true;
                 g.input.next.side = if local.x < g.area.size.x * 0.5 { -1 } else { 1 };
             } else if g.screen == Screen::Home && g.input.press.is_none() {
@@ -159,6 +178,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
         TouchPhase::Moved => {
             if let Some(t) = g.input.stick.as_mut().filter(|t| t.id == id) {
                 t.at = local;
+                if t.at.distance(t.start) > 62. * 0.12 {
+                    g.input.floor_press = None;
+                }
             }
             if let Some(t) = g.input.press.as_mut().filter(|t| t.id == id) {
                 t.moved |= t.start.distance(local) > 10.;
@@ -169,8 +191,19 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
             }
         }
         TouchPhase::Ended => {
-            if g.input.stick.is_some_and(|t| t.id == id) {
+            if let Some(t) = g.input.stick.filter(|t| t.id == id) {
                 g.input.stick = None;
+                // Commit on release, never on a drag, hold across waves or
+                // secondary contact. Keep a short tap until the next tick.
+                if let Some((wave, index)) = g.input.floor_press.take()
+                    && local.distance(t.start) <= 10.
+                    && g.clock - t.since <= 0.4
+                    && g.session
+                        .floor_state()
+                        .is_some_and(|s| s.remaining > 0 && s.wave == wave)
+                {
+                    g.input.next.tile = Some(index);
+                }
             }
             if g.input.press.is_some_and(|t| t.id == id) {
                 let t = g.input.press.take().unwrap();

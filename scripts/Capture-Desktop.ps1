@@ -36,7 +36,7 @@ try {
             }
         }
         if ($process.ExitCode) { throw "Ошибка рендера $size" }
-        foreach ($shot in @('menu','ready','lava','bridge','final','result','parents','select','settings','pause','defeat','slots','scroll','closet','bridge-show','bridge-choose','maze','bridge-ready','palette','final-jump')){
+        foreach ($shot in @('menu','ready','lava','bridge','final','result','parents','select','settings','pause','defeat','slots','scroll','closet','bridge-show','bridge-choose','maze','bridge-ready','palette','final-jump','floor','floor-pair','floor-sequence','records')){
             $file=Get-Item -LiteralPath "$folder/$shot.png"
             if ($file.LastWriteTime -lt $started -or $file.Length -lt 10000){throw "Не подтверждён кадр $shot для $size."}
         }

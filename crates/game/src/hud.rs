@@ -1,5 +1,7 @@
 use super::*;
 mod bridge;
+mod records;
+mod tiles;
 use bevy::ui::widget::ImageNode;
 const NAVY: u32 = 0x161136;
 const DARK: u32 = 0x0b0d29;
@@ -440,9 +442,14 @@ impl Canvas<'_> {
         );
         self.text(rect(80., 52., 130., 27.), race, 18., WHITE);
         let sec = s.seconds_left();
-        let time = sec
-            .map(|t| format!("{:02}:{:02}", t / 60, t % 60))
-            .unwrap_or_else(|| format!("{:02}:{:02}", s.tick / 3600, (s.tick / 60) % 60));
+        let tiles = s.floor_state();
+        let time = if let Some(board) = &tiles {
+            let tenths = (board.remaining * 10).div_ceil(rules::HZ);
+            format!("{},{} с", tenths / 10, tenths % 10)
+        } else {
+            sec.map(|t| format!("{:02}:{:02}", t / 60, t % 60))
+                .unwrap_or_else(|| format!("{:02}:{:02}", s.tick / 3600, (s.tick / 60) % 60))
+        };
         let mid = if w < 475. { x + 14. } else { x };
         self.panel(rect(mid, 42., 120., 60.), DARK, 16.);
         self.text(
@@ -464,7 +471,10 @@ impl Canvas<'_> {
             self.bridge(state, ready, minimal);
             return;
         }
-        if ready {
+        if let Some(state) = &tiles {
+            self.tiles(state, ready);
+        }
+        if ready && tiles.is_none() {
             let goal = if training {
                 s.arena.title()
             } else if s.arena == Arena::SweepFinal {
@@ -500,7 +510,7 @@ impl Canvas<'_> {
             || hint.contains("Стоп")
             || hint.contains("близко")
             || hint.contains("Прыгай");
-        if show {
+        if show && tiles.is_none() {
             let width = if reaction || minimal { 235. } else { 285. };
             let hy = if reaction && !minimal { h - 134. } else { py };
             let hx = if minimal {
@@ -538,6 +548,9 @@ impl Canvas<'_> {
             );
         }
         if let Some(t) = g.input.stick {
+            if tiles.is_some() && t.start.distance(t.at) <= 62. * 0.12 {
+                return;
+            }
             self.layer(
                 rect(t.start.x, t.start.y, 122., 122.),
                 Paint::Block(DARK, 61., 0.47),
@@ -545,7 +558,7 @@ impl Canvas<'_> {
             );
             let p = t.start + (t.at - t.start).clamp_length_max(62.);
             self.layer(rect(p.x, p.y, 55., 55.), Paint::Block(WHITE, 29., 0.72), 0.);
-        } else if ready && !reaction {
+        } else if ready && !reaction && tiles.is_none() {
             let tx = if left { w - 44. } else { 44. };
             let ty = if minimal { h - 43. } else { h - 65. };
             let phase = if slot.calm { 0. } else { g.clock * 4. };
@@ -600,6 +613,7 @@ impl Canvas<'_> {
             );
         }
         match g.screen {
+            Screen::Records(level, help) => self.records(level, help, top, bottom, w),
             Screen::Slots => {
                 self.title(top + 20., "Кто играет?");
                 for (i, profile) in g.store.data.slots.iter().enumerate() {
@@ -628,6 +642,12 @@ impl Canvas<'_> {
                         c,
                     );
                 }
+                self.action(
+                    bottom - 87.,
+                    format!("Мои рекорды   •   Игрок {}", g.store.data.active + 1),
+                    Act::Go(Screen::Records(p.level, false)),
+                    GOLD,
+                );
                 back(self);
             }
             Screen::Settings => {
@@ -1529,6 +1549,51 @@ mod tests {
         assert!(g.session.bridge_state().unwrap().replay);
     }
     #[test]
+    fn floor_taps_and_stick_are_separate_and_pause_does_not_choose() {
+        let (mut g, _dir) = isolated();
+        g.train(Arena::SymbolFloor, 0, false);
+        let ui = buttons(&g);
+        let target = Vec2::new(313., 340.);
+        pointer(&mut g, &ui, 1, target, Started);
+        pointer(&mut g, &ui, 2, Vec2::new(112., 418.), Started);
+        pointer(&mut g, &ui, 2, Vec2::new(112., 418.), Ended);
+        assert_eq!(g.input.next.tile, None);
+        pointer(&mut g, &ui, 1, target, Ended);
+        advance(&mut g, 1. / 60.);
+        assert_eq!(g.session.floor_state().unwrap().selected, Some(8));
+        pointer(&mut g, &ui, 3, target, Started);
+        pointer(&mut g, &ui, 3, target - Vec2::X * 60., Moved);
+        advance(&mut g, 1. / 60.);
+        pointer(&mut g, &ui, 3, target, Ended);
+        assert_eq!(g.input.next.tile, None);
+        assert_eq!(g.session.floor_state().unwrap().selected, None);
+        tap(&mut g, Act::Pause);
+        assert_eq!(g.screen, Screen::Pause);
+        tap(&mut g, Act::Resume);
+        pointer(&mut g, &ui, 4, target, Started);
+        pointer(&mut g, &ui, 4, target, Canceled);
+        assert_eq!(g.screen, Screen::Pause);
+        assert_eq!(g.input.next.tile, None);
+    }
+    #[test]
+    fn browsing_records_preserves_both_profiles() {
+        let (mut g, _dir) = isolated();
+        let before = g.store.data.clone();
+        tap(&mut g, Act::Go(Screen::Slots));
+        for (level, help) in [
+            (Level::Rookie, false),
+            (Level::Pro, false),
+            (Level::Pro, true),
+            (Level::Rookie, true),
+        ] {
+            tap(&mut g, Act::Go(Screen::Records(level, help)));
+            assert_eq!(g.screen, Screen::Records(level, help));
+        }
+        tap(&mut g, Act::Back);
+        assert_eq!(g.screen, Screen::Slots);
+        assert_eq!(before, g.store.data);
+    }
+    #[test]
     fn no_overlapping_actions_on_settings_dual_screen_and_portrait() {
         let (mut g, _dir) = isolated();
         for size in [
@@ -1541,6 +1606,8 @@ mod tests {
             for screen in [
                 Screen::Settings,
                 Screen::Slots,
+                Screen::Records(Level::Rookie, false),
+                Screen::Records(Level::Pro, true),
                 Screen::Select(Arena::LavaRise),
                 Screen::Confirm,
                 Screen::Closet,

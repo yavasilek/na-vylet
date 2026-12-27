@@ -137,6 +137,8 @@ pub struct Input {
     pub tap: bool,
     pub side: i8,
     pub preview: bool,
+    /// One-shot floor destination in row-major order, independent of jump taps.
+    pub tile: Option<u8>,
 }
 /// Box in world coordinates. Disc is a vertical cylinder, yaw is a Y rotation
 /// in radians. The lava runway and lava plane are separate (track/lava_y).
@@ -171,6 +173,7 @@ pub enum PartKind {
 mod bridge;
 pub use bridge::{BridgePhase, BridgeState};
 mod floor;
+pub use floor::FloorState;
 mod ghost;
 pub use ghost::Ghost;
 mod jump;
@@ -182,6 +185,8 @@ mod signal;
 pub use session::{CourseCue, Session};
 
 pub const AXIS_RADIUS: f32 = 0.28;
+/// Spacing in metres between adjacent Symbol Floor tile centres.
+pub const FLOOR_CELL: f32 = 1.8;
 const DT: f32 = 1.0 / HZ as f32;
 const NUMBERS: [u8; 12] = [PLAYER, 7, 24, 81, 12, 33, 95, 41, 5, 62, 28, 53];
 

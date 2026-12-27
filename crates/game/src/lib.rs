@@ -3,6 +3,7 @@
 mod capture;
 mod control;
 mod economy;
+mod floor;
 mod hud;
 mod progress;
 mod sound;
@@ -65,6 +66,7 @@ fn variants() -> u8 {
 enum Screen {
     Home,
     Slots,
+    Records(Level, bool),
     Settings,
     Closet,
     Confirm,
@@ -289,6 +291,7 @@ impl Game {
                 Result
             }),
             Confirm | Updates | Closet => self.go(Settings),
+            Records(..) => self.go(Slots),
             Result if stage() >= 3 && self.session.next_arena().is_some() => self.go(Abandon),
             Result | Quit | Slots | Settings | Select(_) => self.go(Home),
         }
