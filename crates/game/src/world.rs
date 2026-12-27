@@ -1,12 +1,16 @@
 use super::{Game, Screen, color, progress::Look, stadium};
 use bevy::{prelude::*, render::view::Tonemapping};
+use motion::Motion;
 use rules::{ArenaId, Part, PartKind, RoundOutcome};
 use std::{
     collections::HashMap,
     f32::consts::{FRAC_PI_2, PI},
 };
 
+mod motion;
+
 const INK: u32 = 0x231640;
+const SHADOW: u32 = 0x100c38;
 const YELLOW: u32 = 0xffde04;
 const MINT: u32 = 0x21edff;
 const WHITE: u32 = 0xffffff;
@@ -43,6 +47,7 @@ pub struct Field {
     visible: usize,
     items: Vec<Item>,
     parts: Vec<Part>,
+    motion: Vec<Motion>,
     track: Option<(u8, bool)>,
     eco: bool,
     lava: Handle<stadium::Lava>,
@@ -92,13 +97,20 @@ impl Brush<'_> {
         let Pose {
             number,
             accent,
-            phase,
-            pace,
-            jump,
+            motion,
             win,
             menu,
             mark,
         } = pose;
+        let Motion {
+            phase,
+            jump,
+            landing,
+            bank,
+            drive,
+            ..
+        } = motion;
+        let pace = motion.pace * (1. - 0.72 * jump) * (1. - 0.48 * landing);
         let hero = number == 17;
         let kit = if hero && look.suit {
             0x203dd6
@@ -114,8 +126,17 @@ impl Brush<'_> {
         };
         let pulse = phase.sin();
         let bounce = pace * 0.045 * pulse.abs();
-        let hip = v(0., 0.65 + bounce - jump * 0.085, 0.);
-        let top = hip + v(0., 0.44, -0.08 * pace);
+        let hip = v(
+            0.031 * bank,
+            0.65 + bounce - jump * 0.085 - landing * 0.112,
+            0.037 * landing,
+        );
+        let top = hip
+            + v(
+                0.087 * bank,
+                0.44 - 0.025 * landing,
+                -0.08 * pace - 0.063 * drive - 0.058 * landing,
+            );
         self.ball(hip, v(0.42, 0.3, 0.32), kit);
         self.limb(hip + Vec3::Y * 0.02, top, 0.38, kit);
         self.ball(top - v(0., 0.035, 0.), v(0.545, 0.34, 0.375), kit);
@@ -124,12 +145,12 @@ impl Brush<'_> {
         for side in [-1., 1.] {
             let swing = pulse * side * pace;
             let lift = (phase.cos() * side).max(0.) * pace;
-            let shoulder = top + v(side * 0.231, -0.004, 0.);
+            let shoulder = top + v(side * 0.231, -0.004 - side * 0.036 * bank, 0.);
             let elbow = shoulder
                 + v(
-                    side * 0.105,
-                    -0.235 + 0.12 * pace + 0.36 * win,
-                    0.265 * swing,
+                    side * (0.105 + 0.076 * jump + 0.044 * landing),
+                    -0.235 + 0.12 * pace + 0.36 * win + 0.076 * jump,
+                    0.265 * swing + 0.116 * landing,
                 );
             let wrist = elbow
                 + v(
@@ -146,14 +167,17 @@ impl Brush<'_> {
             let knee = thigh
                 + v(
                     side * 0.039,
-                    -0.31 + 0.113 * pace + 0.133 * jump - 0.086 * swing,
-                    -0.092 - 0.202 * swing - 0.135 * jump,
+                    -0.31 + 0.113 * pace + 0.133 * jump - 0.086 * swing + 0.062 * landing,
+                    -0.092 - 0.202 * swing - 0.135 * jump - 0.151 * landing,
                 );
-            let foot = v(
+            let mut foot = v(
                 side * 0.15,
                 0.107 + lift * 0.265 + jump * (0.14 + side * 0.074),
                 0.04 - 0.376 * swing + lift * 0.21,
             );
+            // Offset each shoe independently on ramps. Raised feet follow
+            // the same arc relative to the surface as they do on flat ground.
+            foot.y += motion.grade.dot(Vec2::new(foot.x, foot.z));
             self.limb(thigh, knee, 0.208, kit);
             self.limb(
                 thigh + v(0.079 * side, 0., 0.),
@@ -166,7 +190,7 @@ impl Brush<'_> {
             self.shape(
                 Orb,
                 foot + v(0., 0., -0.046),
-                Quat::from_rotation_x(0.09 - lift * 0.73),
+                Quat::from_rotation_x(0.09 - lift * 0.73 - motion.grade.y.atan()),
                 v(0.20, 0.18, 0.359),
                 WHITE,
             );
@@ -178,7 +202,7 @@ impl Brush<'_> {
                 accent,
             );
         }
-        let h = top + v(0., 0.37, -0.033 * pace);
+        let h = top + v(0.026 * bank, 0.37, -0.033 * pace - 0.027 * drive);
         self.ball(h, v(0.682, 0.689, 0.675), accent);
         self.ball(h + v(0., -0.042, -0.082), v(0.66, 0.48, 0.58), INK);
         self.ball(h + v(0., -0.041, -0.115), v(0.638, 0.429, 0.556), head);
@@ -245,9 +269,14 @@ impl Brush<'_> {
                 WHITE,
             );
         }
-        if hero && look.trail && pace > 0. {
+        if hero && look.trail && pace > 0.05 {
             for k in [-1., 1.] {
-                self.limb(v(0.12 * k, 0.08, 0.), v(0.21 * k, 0.08, 0.75), 0.06, MINT);
+                self.limb(
+                    v(0.12 * k, 0.08, 0.),
+                    v(0.21 * k, 0.08, 0.75 * pace),
+                    0.06,
+                    MINT,
+                );
             }
         }
     }
@@ -403,9 +432,7 @@ impl Brush<'_> {
 struct Pose {
     number: u8,
     accent: u32,
-    phase: f32,
-    pace: f32,
-    jump: f32,
+    motion: Motion,
     win: f32,
     menu: bool,
     mark: bool,
@@ -436,6 +463,15 @@ pub fn setup(
             ..default()
         }),
     );
+    mat.insert(
+        SHADOW,
+        mats.add(StandardMaterial {
+            base_color: color(SHADOW).with_alpha(0.49),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            ..default()
+        }),
+    );
     let lava = lava.add(stadium::Lava { clock: Vec4::ZERO });
     let plane = cmd
         .spawn((
@@ -451,6 +487,7 @@ pub fn setup(
         visible: 0,
         items: vec![],
         parts: vec![],
+        motion: vec![],
         track: None,
         eco: false,
         lava,
@@ -627,13 +664,13 @@ pub fn draw(
             PI - 0.29 + 0.12 * (sun * 0.6).sin()
         };
         b.at(v(0., 0.027, 0.), Quat::from_rotation_y(dir));
+        let mut motion = Motion::new(0., 1.4 + sun * if closet { 2. } else { 3.3 });
+        motion.pace = if closet { 0.16 } else { 0.9 };
         b.suit(
             Pose {
                 number: 17,
                 accent: YELLOW,
-                phase: 1.4 + sun * if closet { 2. } else { 3.3 },
-                pace: if closet { 0.16 } else { 0.9 },
-                jump: 0.,
+                motion,
                 win: 0.,
                 menu: true,
                 mark: false,
@@ -699,10 +736,29 @@ pub fn draw(
                 }
             }
         }
+        let time = s.tick as f32 / rules::HZ as f32 + g.accumulator as f32;
+        if g.screen == Screen::Ready || f.motion.len() != s.runners.len() {
+            f.motion.clear();
+            f.motion
+                .extend((0..s.runners.len()).map(|i| Motion::new(time, i as f32)));
+        }
         for (i, r) in s.runners.iter().enumerate() {
             let mut p = g.position(i);
             if i != 0 && (!r.alive || r.finished) {
                 continue;
+            }
+            let clearance = (p.y - r.ground).max(0.);
+            if g.screen == Screen::Run {
+                f.motion[i].advance(time, g.velocity(i), clearance);
+            }
+            let mut motion = f.motion[i];
+            if r.finished || !r.alive {
+                motion = motion.standing();
+            }
+            if slot.calm {
+                motion.drive = 0.;
+                motion.bank = 0.;
+                motion.landing *= 0.45;
             }
             let ready = (1. - r.s / 4.).clamp(0., 1.);
             if i != 0
@@ -731,36 +787,50 @@ pub fn draw(
             {
                 continue;
             }
-            let pace = if g.screen == Screen::Ready
-                || r.finished
-                || !r.alive
-                || s.arena == ArenaId::SweepFinal
-            {
-                0.
-            } else {
-                (g.velocity(i).length() * 0.42).min(1.)
-            };
             let angle = if s.arena == ArenaId::SweepFinal {
                 p.x.atan2(p.z)
             } else {
-                (-g.velocity(i).x * 0.175).clamp(-0.58, 0.58)
+                motion.yaw
             };
             let age = if r.alive { 0. } else { g.elapsed.min(0.6) };
             let accent = if i == 0 { YELLOW } else { HEROES[(i - 1) % 11] };
-            let mut jump = ((r.y - r.ground) * 1.8).clamp(0., 1.);
-            if g.velocity(i).y < -0.15 && jump < 0.36 {
-                jump += 0.24;
-            }
             if r.alive {
-                b.at(v(p.x, r.ground + 0.025, p.z), ID);
-                b.ball(
-                    Vec3::ZERO,
-                    v(0.66, 0.041, 0.52) * (1. - jump * 0.25),
-                    0x242464,
-                );
+                // Match the ramp tangent at the rendered (interpolated) feet.
+                let (floor, tilt) = if s.arena == ArenaId::LavaRise {
+                    let t = -p.z;
+                    let slope = (s.track(t + 0.25).1 - s.track(t - 0.25).1) * 2.;
+                    motion.ramp(slope);
+                    (s.track(t).1, Quat::from_rotation_x(slope.atan()))
+                } else {
+                    (r.ground, ID)
+                };
+                let supported = s.arena != ArenaId::MemoryBridge
+                    || f.parts.iter().any(|part| {
+                        matches!(
+                            part.kind,
+                            PartKind::Floor | PartKind::Safe | PartKind::Glass | PartKind::Crack
+                        ) && (p.x - part.center[0]).abs() < part.size[0] * 0.5
+                            && (p.z - part.center[2]).abs() < part.size[2] * 0.5
+                    });
+                if supported {
+                    let lift = match s.arena {
+                        ArenaId::SymbolFloor | ArenaId::MemoryBridge => 0.05,
+                        _ => 0.025,
+                    };
+                    b.at(
+                        v(p.x, floor + lift, p.z),
+                        tilt * Quat::from_rotation_y(angle),
+                    );
+                    let width = 1. - motion.jump * 0.32 + motion.landing * 0.11;
+                    b.ball(
+                        Vec3::ZERO,
+                        v(0.66, 0.026, 0.52 + 0.19 * motion.pace) * width,
+                        SHADOW,
+                    );
+                }
             } else {
                 p.y -= age * age * 4.;
-                jump = 1.;
+                motion.jump = 1.;
             }
             b.at(
                 p,
@@ -770,9 +840,7 @@ pub fn draw(
                 Pose {
                     number: r.id,
                     accent,
-                    phase: r.s * 5.7 + i as f32,
-                    pace,
-                    jump,
+                    motion,
                     win: if r.finished || (s.outcome == RoundOutcome::Champion && i == 0) {
                         1.
                     } else {

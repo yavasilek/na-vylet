@@ -10,6 +10,7 @@ pub(super) struct Motion {
     target: usize,
     since: Option<u32>,
     total: u32,
+    velocity: (f32, f32),
 }
 #[derive(Debug, Clone)]
 pub(super) struct Floor {
@@ -51,9 +52,11 @@ impl Floor {
             ((index / self.n) as f32 - a) * CELL,
         )
     }
+    fn axis(&self, x: f32) -> usize {
+        ((x / CELL + self.n as f32 / 2.) as usize).min(self.n - 1)
+    }
     fn index(&self, r: &Runner) -> usize {
-        let axis = |x: f32| ((x / CELL + self.n as f32 / 2.) as usize).min(self.n - 1);
-        axis(r.x) + axis(r.s) * self.n
+        self.axis(r.x) + self.axis(r.s) * self.n
     }
     fn goal(ctx: Context, wave: u32) -> u8 {
         (mix(ctx.seed, 300) as u32).wrapping_add(wave).rem_euclid(4) as u8
@@ -103,6 +106,7 @@ impl Floor {
             let correct = !r.brain.wrong(self.wave);
             r.floor.target = self.closest(r, correct).0;
             r.floor.since = None;
+            r.floor.velocity = (0., 0.);
             r.y = 0.;
         }
         for i in 0..self.symbols.len() {
@@ -114,8 +118,7 @@ impl Floor {
     }
     fn move_runner(&self, ctx: Context, r: &mut Runner, input: Input) {
         let (vx, vs) = if r.player() {
-            let (x, s) = stick(input);
-            (x * SPEED * DT, s * SPEED * DT)
+            steer(&mut r.floor.velocity, input, SPEED)
         } else if ctx.tick - self.start < r.brain.reaction {
             (0., 0.)
         } else {
@@ -125,8 +128,22 @@ impl Floor {
             ((x - r.x) * mult, (s - r.s) * mult)
         };
         let edge = CELL * self.n as f32 * 0.5 - AXIS_RADIUS;
-        r.d = (r.d + vx).clamp(-edge, edge);
-        r.s = (r.s + vs).clamp(-edge, edge);
+        // A released stick may coast inside a tile but never changes the
+        // selection. Preserve tangential motion on hitting the outer border.
+        let released = r.player() && (!input.held || (input.x == 0. && input.forward == 0.));
+        let advance = |pos: f32, delta: f32, velocity: &mut f32| {
+            let next = pos + delta;
+            if released && self.axis(next) != self.axis(pos) {
+                *velocity = 0.;
+                return pos;
+            }
+            if next.abs() >= edge {
+                *velocity = 0.;
+            }
+            next.clamp(-edge, edge)
+        };
+        r.d = advance(r.d, vx, &mut r.floor.velocity.0);
+        r.s = advance(r.s, vs, &mut r.floor.velocity.1);
         r.line_pose();
         if self.accepted(self.index(r)) {
             r.floor.since.get_or_insert(ctx.tick - self.start);
@@ -139,6 +156,9 @@ impl Floor {
         if elapsed <= self.span {
             for r in runners.iter_mut().filter(|r| r.active()) {
                 self.move_runner(ctx, r, input);
+                if elapsed == self.span {
+                    r.floor.velocity = (0., 0.);
+                }
             }
         }
         if elapsed == self.span + CRACK {
@@ -253,5 +273,101 @@ impl Floor {
                 [0.9, 0.05, 0.9],
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> (Context, Floor, Runner) {
+        let ctx = Context {
+            seed: 78,
+            variant: 0,
+            rookie: true,
+            tick: 1,
+            free: false,
+            help: false,
+        };
+        let mut player = Runner::new(PLAYER, ctx);
+        let floor = Floor::new(ctx, std::slice::from_mut(&mut player));
+        (ctx, floor, player)
+    }
+
+    #[test]
+    fn releasing_at_an_internal_corner_preserves_the_selected_tile() {
+        let (ctx, floor, mut player) = setup();
+        for side in [-1., 1.] {
+            player.d = side * (CELL * 0.5 - 0.01);
+            player.s = -player.d;
+            player.line_pose();
+            let tile = floor.index(&player);
+            player.floor.velocity = (side * 0.6, -side * 0.8);
+            floor.move_runner(ctx, &mut player, Input::default());
+            assert_eq!(tile, floor.index(&player));
+            assert_eq!(player.floor.velocity, (0., 0.));
+            floor.move_runner(
+                ctx,
+                &mut player,
+                Input {
+                    held: true,
+                    x: side,
+                    ..Input::default()
+                },
+            );
+            assert_ne!(tile, floor.index(&player));
+        }
+    }
+
+    #[test]
+    fn board_edge_cancels_only_outward_speed() {
+        let (ctx, floor, mut player) = setup();
+        let edge = CELL * floor.n as f32 * 0.5 - AXIS_RADIUS;
+        player.d = edge;
+        player.line_pose();
+        let diagonal = Input {
+            held: true,
+            x: 1.,
+            forward: 1.,
+            ..Input::default()
+        };
+        for _ in 0..8 {
+            let old_s = player.s;
+            floor.move_runner(ctx, &mut player, diagonal);
+            assert_eq!(player.d, edge);
+            assert_eq!(player.floor.velocity.0, 0.);
+            assert!(player.s > old_s);
+        }
+        floor.move_runner(ctx, &mut player, Input { x: -1., ..diagonal });
+        assert!(player.d < edge);
+    }
+
+    #[test]
+    fn floor_lock_and_rescue_do_not_carry_motion_into_the_next_wave() {
+        let (mut ctx, mut floor, mut player) = setup();
+        let wrong = (0..floor.symbols.len())
+            .find(|&i| !floor.accepted(i))
+            .unwrap();
+        (player.d, player.s) = floor.point(wrong);
+        player.line_pose();
+        ctx.tick = floor.span;
+        let input = Input {
+            held: true,
+            forward: 1.,
+            ..Input::default()
+        };
+        floor.step(ctx, std::slice::from_mut(&mut player), input, 1);
+        let locked = (player.x, player.s);
+        assert_eq!(player.floor.velocity, (0., 0.));
+        ctx.tick += CRACK;
+        floor.step(ctx, std::slice::from_mut(&mut player), input, 1);
+        assert!(player.y > 0. && player.shields == 0);
+        ctx.tick += DOWN;
+        floor.step(ctx, std::slice::from_mut(&mut player), input, 1);
+        assert_eq!(floor.wave, 1);
+        assert_eq!(player.y, 0.);
+        ctx.tick += 1;
+        floor.step(ctx, std::slice::from_mut(&mut player), Input::default(), 1);
+        assert_eq!((player.x, player.s), locked);
     }
 }

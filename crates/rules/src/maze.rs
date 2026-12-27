@@ -7,7 +7,9 @@ const SPEED: f32 = 3.4;
 pub(super) struct Motion {
     goal: usize,
     turns: u32,
+    velocity: (f32, f32),
 }
+
 #[derive(Clone, Debug)]
 pub(super) struct Maze {
     n: usize,
@@ -145,7 +147,10 @@ impl Maze {
             }
         }
         for r in runners {
-            r.maze.goal = start;
+            r.maze = Motion {
+                goal: start,
+                ..Motion::default()
+            };
         }
         maze
     }
@@ -176,8 +181,7 @@ impl Maze {
     }
     fn movement(&self, ctx: Context, r: &mut Runner, input: Input) -> (f32, f32) {
         if r.player() {
-            let (x, y) = stick(input);
-            return (x * SPEED * DT, y * SPEED * DT);
+            return steer(&mut r.maze.velocity, input, SPEED);
         }
         if ctx.tick <= r.brain.reaction {
             return (0., 0.);
@@ -201,26 +205,46 @@ impl Maze {
             (s - r.s).clamp(-speed, speed),
         )
     }
+    fn slide(&self, x: &mut f32, s: &mut f32, velocity: &mut (f32, f32)) {
+        // A step is shorter than the runner radius. The centre stays outside
+        // the wall, so the nearest point gives a well-defined face or corner
+        // normal. Resolve the deepest overlap first to avoid catching on seams.
+        // Only two perpendicular faces can constrain a runner in this grid.
+        for _ in 0..2 {
+            let mut closest = AXIS_RADIUS * AXIS_RADIUS;
+            let mut normal = None;
+            for w in &self.walls {
+                let [cx, _, cz] = w.center;
+                let (hx, hs) = (w.size[0] * 0.5, w.size[2] * 0.5);
+                let (dx, ds) = (*x - cx, *s + cz);
+                if dx.abs() >= hx + AXIS_RADIUS || ds.abs() >= hs + AXIS_RADIUS {
+                    continue;
+                }
+                let nx = dx - dx.clamp(-hx, hx);
+                let ns = ds - ds.clamp(-hs, hs);
+                let dist2 = nx * nx + ns * ns;
+                if dist2 < closest && dist2 > 0. {
+                    closest = dist2;
+                    normal = Some((nx, ns));
+                }
+            }
+            let Some((nx, ns)) = normal else { break };
+            let dist = closest.sqrt();
+            let (nx, ns) = (nx / dist, ns / dist);
+            *x += nx * (AXIS_RADIUS - dist);
+            *s += ns * (AXIS_RADIUS - dist);
+            let inward = velocity.0 * nx + velocity.1 * ns;
+            if inward < 0. {
+                velocity.0 -= inward * nx;
+                velocity.1 -= inward * ns;
+            }
+        }
+    }
     pub fn step(&self, ctx: Context, r: &mut Runner, input: Input) {
         let (dx, ds) = self.movement(ctx, r, input);
         let (mut x, mut s) = (r.x + dx, r.s + ds);
         if r.player() {
-            for w in &self.walls {
-                let [cx, _, cz] = w.center;
-                let half_x = w.size[0] / 2. + AXIS_RADIUS;
-                let half_s = w.size[2] / 2. + AXIS_RADIUS;
-                if (r.s + cz).abs() < half_s - 0.00001 && (x - cx).abs() < half_x {
-                    x = cx + (r.x - cx).signum() * half_x;
-                }
-            }
-            for w in &self.walls {
-                let [cx, _, cz] = w.center;
-                let half_x = w.size[0] / 2. + AXIS_RADIUS;
-                let half_s = w.size[2] / 2. + AXIS_RADIUS;
-                if (x - cx).abs() < half_x - 0.00001 && (s + cz).abs() < half_s {
-                    s = -cz + (r.s + cz).signum() * half_s;
-                }
-            }
+            self.slide(&mut x, &mut s, &mut r.maze.velocity);
         }
         let before = r.s;
         r.d = x;
@@ -265,6 +289,7 @@ impl Maze {
                     (r.d, r.s) = self.point(safe);
                     r.line_pose();
                     r.maze.goal = safe;
+                    r.maze.velocity = (0., 0.);
                     return;
                 }
             }
@@ -333,5 +358,110 @@ impl Maze {
                 out.push(Part::new(PartKind::Guide, [x, 0.1, -s], [0.55, 0.15, 0.55]));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn setup() -> (Context, Maze, Runner) {
+        let ctx = Context {
+            seed: 17,
+            variant: 0,
+            rookie: true,
+            tick: 1,
+            free: false,
+            help: false,
+        };
+        let mut player = Runner::new(PLAYER, ctx);
+        let maze = Maze::new(ctx, std::slice::from_mut(&mut player));
+        (ctx, maze, player)
+    }
+
+    #[test]
+    fn steering_is_isotropic_and_brakes_in_two_ticks() {
+        for (x, forward) in [(1., 0.), (1., 1.), (-0.6, 0.8)] {
+            let input = Input {
+                held: true,
+                x,
+                forward,
+                ..Input::default()
+            };
+            let mut velocity = (0., 0.);
+            for tick in 1..=6 {
+                let (dx, ds) = steer(&mut velocity, input, SPEED);
+                let expected = SPEED * DT * tick.min(4) as f32 / 4.;
+                assert!((dx.hypot(ds) - expected).abs() < 1e-6);
+            }
+            let opposite = Input {
+                x: -x,
+                forward: -forward,
+                ..input
+            };
+            for _ in 0..2 {
+                steer(&mut velocity, opposite, SPEED);
+            }
+            assert!(velocity.0.hypot(velocity.1) < 1e-6);
+            for _ in 0..5 {
+                steer(&mut velocity, opposite, SPEED);
+            }
+            assert_eq!(velocity, stick(opposite));
+            for _ in 0..2 {
+                steer(&mut velocity, Input::default(), SPEED);
+            }
+            assert_eq!(velocity, (0., 0.));
+        }
+    }
+
+    #[test]
+    fn sliding_across_wall_seams_and_rounding_an_exposed_tip() {
+        let (_, mut maze, _) = setup();
+        maze.walls = vec![
+            Part::new(PartKind::MazeWall, [0., 0., 0.], [WALL, 1., CELL + WALL]),
+            Part::new(PartKind::MazeWall, [0., 0., -CELL], [WALL, 1., CELL + WALL]),
+        ];
+        let edge = WALL * 0.5;
+        let (mut x, mut s) = (-edge - AXIS_RADIUS, 0.);
+        let mut velocity = (0., 0.);
+        for _ in 0..105 {
+            let previous = s;
+            let input = Input {
+                held: true,
+                x: 0.6,
+                forward: 0.8,
+                ..Input::default()
+            };
+            let (dx, ds) = steer(&mut velocity, input, SPEED);
+            x += dx;
+            s += ds;
+            maze.slide(&mut x, &mut s, &mut velocity);
+            assert!(s > previous);
+            for wall in &maze.walls {
+                let a = (x.abs() - edge).max(0.);
+                let b = ((s + wall.center[2]).abs() - wall.size[2] * 0.5).max(0.);
+                assert!(a.hypot(b) >= AXIS_RADIUS - 1e-6);
+            }
+            if s <= 3. + edge {
+                assert!((x + edge + AXIS_RADIUS).abs() < 1e-6);
+                assert!(velocity.0.abs() < 1e-6);
+            }
+        }
+        assert!(x > 0. && s > 3. + edge + AXIS_RADIUS);
+    }
+
+    #[test]
+    fn wave_rescue_cancels_the_previous_direction() {
+        let (mut ctx, maze, mut player) = setup();
+        ctx.tick = 6 * HZ + 10;
+        player.maze.velocity = (1., 0.);
+        maze.step(ctx, &mut player, Input::default());
+        assert!(player.active() && player.shields == 0);
+        let safe = (player.x, player.s);
+        assert_ne!(safe, (0., 0.));
+        ctx.tick += 1;
+        maze.step(ctx, &mut player, Input::default());
+        assert_eq!(safe, (player.x, player.s));
+        assert_eq!(player.maze.velocity, (0., 0.));
     }
 }

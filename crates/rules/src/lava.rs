@@ -83,10 +83,56 @@ pub(super) fn config() -> &'static Config {
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Motion {
-    ramp: u32,
+    drive: f32,
+    lateral: f32,
+    blocked: bool,
     wet: u32,
     immune: u32,
 }
+const REVERSE_SPEED: f32 = 1.8;
+const BRAKE_TICKS: f32 = 6.; // 100 ms at 60 Hz
+
+impl Motion {
+    /// The runner can keep pushing against a wall while steering around it.
+    /// Releasing or reversing at that point must not store an impulse.
+    fn accelerate(&mut self, target: f32, top: f32, ramp_seconds: f32) -> f32 {
+        if self.blocked {
+            self.drive = if self.drive * target > 0. {
+                self.drive.signum() * self.drive.abs().min(target.abs())
+            } else {
+                0.
+            };
+        }
+        let braking = self.drive * target < 0. || self.drive.abs() > target.abs();
+        let goal = if self.drive * target < 0. { 0. } else { target };
+        let step = if braking {
+            top / BRAKE_TICKS
+        } else {
+            let limit = if goal < 0. { REVERSE_SPEED } else { top };
+            limit * DT / ramp_seconds
+        };
+        self.drive = approach(self.drive, goal, step);
+        if self.drive.abs() < 1e-6 {
+            self.drive = 0.;
+        }
+        self.drive
+    }
+
+    fn steer(&mut self, delta: f32, limit: f32, follow_line: bool) -> f32 {
+        let target = (delta / DT).clamp(-limit, limit);
+        // A short lateral response preserves quick dodges. Never overshoot
+        // the assisted route when it becomes level in front of a gate.
+        self.lateral = approach(self.lateral, target, limit * 0.6);
+        let step = self.lateral * DT;
+        if follow_line && step * delta >= 0. && step.abs() >= delta.abs() {
+            self.lateral = 0.;
+            delta
+        } else {
+            step
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Track {
     pub mode: Preset,
@@ -253,7 +299,7 @@ impl Track {
                 );
             }
             let speed = if input.forward < 0. {
-                1.8 * input.forward
+                REVERSE_SPEED * input.forward
             } else {
                 body.max_forward_mps * (input.forward / 0.9).min(1.)
             };
@@ -286,25 +332,31 @@ impl Track {
         }
         let body = &config().runner;
         let (speed, target) = self.target(ctx, r, input);
-        r.run.ramp = if speed > 0. {
-            r.run.ramp.saturating_add(1)
+        let assisted = r.player() && self.mode.auto_route;
+        let top = if assisted {
+            self.mode.assisted_forward_mps.unwrap()
         } else {
-            0
+            body.max_forward_mps
         };
-        let ramp = if speed > 0. {
-            (r.run.ramp as f32 * DT / body.start_ramp_s).min(1.)
-        } else {
-            1.
-        };
+        let drive = r.run.accelerate(speed, top, body.start_ramp_s);
+        let follow = assisted || !r.player();
+        let side = r.run.steer(target - r.d, body.max_lateral_mps, follow);
         let before = r.s;
-        let mut s = (r.s + speed * ramp * DT).max(0.);
-        let mut d = approach(r.d, target, body.max_lateral_mps * DT);
+        let proposed_s = r.s + drive * DT;
+        let proposed_d = r.d + side;
+        let mut s = proposed_s.max(0.);
+        let mut d = proposed_d;
         let edge = self.geom.width_m * 0.5;
         if self.mode.edge_guard {
             d = d.clamp(-edge + body.radius_m, edge - body.radius_m);
         }
         for (b, old) in self.barriers(ctx.tick).zip(self.barriers(ctx.tick - 1)) {
             b.slide(old, r.s, r.d, &mut s, &mut d);
+        }
+        r.run.blocked = s != proposed_s;
+        if d != proposed_d {
+            // Cancel just the component stopped by a wall or the edge guard.
+            r.run.lateral = 0.;
         }
         let start_d = r.d;
         r.s = s;
@@ -454,6 +506,83 @@ impl Barrier {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn acceleration_braking_and_reversal_are_bounded() {
+        for speed in [2.3_f32, 2.6] {
+            let mut motion = Motion::default();
+            for tick in 1..=12 {
+                let v = motion.accelerate(speed, speed, 0.2);
+                assert!((v - speed * tick as f32 / 12.).abs() < 1e-5);
+            }
+            let mut stop = motion.clone();
+            let mut distance = 0.;
+            for _ in 0..6 {
+                let v = stop.accelerate(0., speed, 0.2);
+                assert!(v >= 0.);
+                distance += v * DT;
+            }
+            assert_eq!(stop.drive, 0.);
+            assert!((0.08..0.12).contains(&distance));
+
+            for _ in 0..6 {
+                assert!(motion.accelerate(-REVERSE_SPEED, speed, 0.2) >= 0.);
+            }
+            assert_eq!(motion.drive, 0.);
+            for _ in 0..12 {
+                motion.accelerate(-REVERSE_SPEED, speed, 0.2);
+            }
+            assert!((motion.drive + REVERSE_SPEED).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn releasing_against_wall_stores_no_forward_impulse() {
+        let mut ctx = Context {
+            seed: 0,
+            tick: 0,
+            rookie: false,
+            variant: 0,
+            help: false,
+            free: true,
+        };
+        let track = Track::new(ctx);
+        let mut player = Runner::new(PLAYER, ctx);
+        player.s = 41.;
+        for _ in 0..30 {
+            ctx.tick += 1;
+            track.step(
+                ctx,
+                &mut player,
+                Input {
+                    held: true,
+                    forward: 1.,
+                    ..Input::default()
+                },
+                -1.,
+            );
+        }
+        assert!(player.run.blocked);
+        let at_wall = player.s;
+        for _ in 0..28 {
+            ctx.tick += 1;
+            track.step(
+                ctx,
+                &mut player,
+                Input {
+                    held: true,
+                    x: 1.,
+                    ..Input::default()
+                },
+                -1.,
+            );
+        }
+        assert!(player.d > 1. && player.alive);
+        assert_eq!(player.s, at_wall);
+        ctx.tick += 1;
+        track.step(ctx, &mut player, Input::default(), -1.);
+        assert!(player.s == at_wall && player.run.lateral < 3.);
+    }
+
     #[test]
     fn wet_counter_resets_after_clear_tick() {
         let mut ctx = Context {

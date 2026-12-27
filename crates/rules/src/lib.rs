@@ -361,3 +361,22 @@ impl Part {
         Self::new(PartKind::Finish, [0., 0.02, -s], [w, 0.04, 0.24])
     }
 }
+
+/// Both top-down courses use velocity in units of full stick deflection.
+/// Limit the vector change, so a diagonal start takes the same four ticks
+/// as an axial one. A release or reversal brakes in at most two ticks.
+fn steer(velocity: &mut (f32, f32), input: Input, speed: f32) -> (f32, f32) {
+    let target = stick(input);
+    let dx = target.0 - velocity.0;
+    let ds = target.1 - velocity.1;
+    let change = dx.hypot(ds);
+    let braking = velocity.0 * dx + velocity.1 * ds < 0.;
+    let limit = if braking { 0.5 } else { 0.25 };
+    if change <= limit + f32::EPSILON {
+        *velocity = target;
+    } else {
+        velocity.0 += dx * (limit / change);
+        velocity.1 += ds * (limit / change);
+    }
+    (velocity.0 * speed * DT, velocity.1 * speed * DT)
+}

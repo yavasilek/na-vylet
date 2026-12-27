@@ -27,19 +27,19 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Сверить тег, main, версию и всю историю выпусков
-        env:
-          GH_TOKEN: ${{ github.token }}
-          NAVYLET_SIGNER_SHA256: ${{ vars.NAVYLET_SIGNER_SHA256 }}
-        run: cargo xtask release-check
       - run: bash xtask/android-ci.sh
       - name: Собрать APK без ключа издателя
         env:
           NAVYLET_SIGNER_SHA256: ${{ vars.NAVYLET_SIGNER_SHA256 }}
         run: pwsh -NoProfile -File scripts/Build-Android.ps1 -Variant Release
+      - name: Проверить тег, main, историю и опубликованный комплект при его наличии
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAVYLET_SIGNER_SHA256: ${{ vars.NAVYLET_SIGNER_SHA256 }}
+        run: cargo xtask ci-release-check
       - name: Зафиксировать контрольную сумму кандидата
         run: |
           set -euo pipefail
           apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
           sha256sum "$apk" >> "$GITHUB_STEP_SUMMARY"
-          printf '%s\n' 'Далее владелец проверяет локальную сборку и выполняет xtask/Sign-Release.ps1 на своём ПК.' >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Проверка GitHub Actions не публикует и не заменяет выпуски.' >> "$GITHUB_STEP_SUMMARY"

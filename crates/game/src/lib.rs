@@ -205,6 +205,18 @@ impl Game {
         self.accumulator = 0.;
         self.page = 0;
     }
+    fn interrupt_frame(&mut self, focus_lost: bool, dt: f64) -> bool {
+        if !focus_lost && dt <= 0.48 {
+            return false;
+        }
+        // Compiling the first arena's pipelines may stall the ready screen.
+        // Drop stale input, but only interrupt an actual race on a slow frame.
+        if focus_lost || self.screen == Screen::Run {
+            self.pause();
+        }
+        self.input = default();
+        true
+    }
     fn pause(&mut self) {
         if matches!(self.screen, Screen::Run | Screen::Ready) {
             self.resume = self.screen;

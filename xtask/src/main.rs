@@ -153,6 +153,7 @@ fn run(args: &[String]) -> Result<()> {
     println!("На вылет {} · код {}", release.tag, release.code);
     match args.as_slice() {
         ["config"] => Ok(()),
+        ["ci-release-check"] => github::ci::check(&release),
         ["history-check"] => github::history(&release),
         ["candidate",apk,dir] => {
             let commit = github::local_tag(&release)?;
@@ -176,7 +177,7 @@ fn run(args: &[String]) -> Result<()> {
             updater::verify_published(&manifest)?;
             Ok(())
         }
-        _=>Err("cargo xtask config | candidate APK КАТАЛОГ | history-check | e2e-bundle APK КАТАЛОГ | release-check | release-pack APK КАТАЛОГ | release-verify КАТАЛОГ | publish ТЕГ КАТАЛОГ | smoke КАТАЛОГ".into()),
+        _=>Err("cargo xtask config | ci-release-check | candidate APK КАТАЛОГ | history-check | e2e-bundle APK КАТАЛОГ | release-check | release-pack APK КАТАЛОГ | release-verify КАТАЛОГ | publish ТЕГ КАТАЛОГ | smoke КАТАЛОГ".into()),
     }
 }
 

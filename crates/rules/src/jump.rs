@@ -24,20 +24,21 @@ pub(super) struct Motion {
     boost: u32,
 }
 fn height(ticks: u32) -> f32 {
-    if ticks >= JUMP {
-        return 0.;
-    }
-    let t = ticks as f32 * DT;
-    (5.4 * t - 9. * t * t).max(0.)
+    flight(ticks as f32)
+}
+
+fn flight(ticks: f32) -> f32 {
+    let t = ticks.clamp(0., JUMP as f32) * DT;
+    9. * t * (JUMP as f32 * DT - t)
 }
 // The vertical trajectory is concave. The limiting clearance over a swept
 // interval is at one of its endpoints, not necessarily at the end of a tick.
 fn clearance(ctx: Context, r: &Runner, enter: f32, leave: f32) -> f32 {
-    let old = r
-        .jump
-        .start
-        .map_or(0., |t| height(ctx.tick.saturating_sub(t + 1)));
-    let sample = |fraction: f32| old + (r.y - r.ground - old) * fraction.clamp(0., 1.);
+    let Some(start) = r.jump.start else { return 0. };
+    // Sample the actual parabola instead of the chord between two frames.
+    // A tap on this tick starts at ground level at the end of the interval.
+    let elapsed = ctx.tick.saturating_sub(start) as f32;
+    let sample = |fraction: f32| flight(elapsed - 1. + fraction.clamp(0., 1.));
     sample(enter).min(sample(leave))
 }
 pub(super) fn control(ctx: Context, r: &mut Runner, tap: bool, eta: f32) {
@@ -329,10 +330,34 @@ pub(super) struct Ropes {
     end: f32,
 }
 impl Ropes {
+    // A smooth pulse with zero extra speed at both ends. Integrating it
+    // preserves the original 18 cm reward regardless of the display rate.
+    fn bonus_left(ticks: u32) -> f32 {
+        BOOST_SPEED * BOOST_TICKS as f32 * DT * smooth(ticks as f32 / BOOST_TICKS as f32)
+    }
+
+    fn stride(ticks: u32) -> f32 {
+        SPEED * DT + (Self::bonus_left(ticks) - Self::bonus_left(ticks.saturating_sub(1)))
+    }
+
     fn eta(r: &Runner, position: f32) -> f32 {
-        let d = position - r.s;
-        let boosted = (r.jump.boost as f32 * DT).min(d.max(0.) / (SPEED + BOOST_SPEED));
-        (d - boosted * BOOST_SPEED) / SPEED
+        let mut d = position - r.s;
+        let left = r.jump.boost;
+        let bonus = Self::bonus_left(left);
+        if d <= 0. {
+            return d / SPEED;
+        }
+        if d >= SPEED * DT * left as f32 + bonus {
+            return (d - bonus) / SPEED;
+        }
+        for remain in (1..=left).rev() {
+            let step = Self::stride(remain);
+            if d <= step {
+                return ((left - remain) as f32 + d / step) * DT;
+            }
+            d -= step;
+        }
+        left as f32 * DT
     }
     fn warning(ctx: Context, r: &Runner, s: f32) -> bool {
         Self::eta(r, s - HIT_RADIUS) <= (ctx.warning(ctx.choose(60, 42)) + 1) as f32 * DT
@@ -378,13 +403,8 @@ impl Ropes {
         };
         control(ctx, r, tap, eta);
         let before = r.s;
-        let boost = if r.jump.boost > 0 {
-            r.jump.boost -= 1;
-            BOOST_SPEED
-        } else {
-            0.
-        };
-        r.s += (SPEED + boost) * DT;
+        r.s += Self::stride(r.jump.boost);
+        r.jump.boost = r.jump.boost.saturating_sub(1);
         r.line_pose();
         if let Some((s, h)) = next {
             if rope_collision(ctx, r, before, s, h) {
@@ -477,6 +497,39 @@ mod tests {
             help: false,
         }
     }
+    #[test]
+    fn fractional_contacts_use_the_full_jump_arc() {
+        let mut ctx = context(false, 0);
+        let mut r = Runner::new(PLAYER, ctx);
+        control(ctx, &mut r, true, 18.);
+        assert_eq!(clearance(ctx, &r, 0., 1.), 0.);
+        ctx.tick += APEX;
+        control(ctx, &mut r, false, 0.);
+        let near_apex = clearance(ctx, &r, 0.5, 1.);
+        assert!((near_apex - 0.809375).abs() < 1e-6);
+        ctx.tick += 1;
+        assert!((clearance(ctx, &r, 0., 0.5) - near_apex).abs() < 1e-6);
+        ctx.tick += APEX;
+        assert_eq!(clearance(ctx, &r, 0., 1.), 0.);
+    }
+
+    #[test]
+    fn pulse_is_symmetric_and_eta_matches_integrated_distance() {
+        let mut r = Runner::new(PLAYER, context(false, 0));
+        r.jump.boost = BOOST_TICKS;
+        let mut distance = 0.;
+        for tick in 0..BOOST_TICKS {
+            let step = Ropes::stride(BOOST_TICKS - tick);
+            assert!((step - Ropes::stride(tick + 1)).abs() < 1e-6);
+            distance += step;
+            let eta = Ropes::eta(&r, distance);
+            assert!((eta - (tick + 1) as f32 * DT).abs() < 1e-5);
+        }
+        assert!((distance - 1.68).abs() < 1e-5);
+        assert!(Ropes::stride(BOOST_TICKS) < Ropes::stride(BOOST_TICKS / 2));
+        assert!((Ropes::eta(&r, distance + 3.) - 1.5).abs() < 1e-5);
+    }
+
     #[test]
     fn trajectory_recovery_and_single_buffered_tap() {
         assert_eq!(height(0), 0.);

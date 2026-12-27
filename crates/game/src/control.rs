@@ -209,12 +209,12 @@ pub fn step(
     let (back, insets) = g.system.map(|f| f()).unwrap_or_default();
     g.area = Area::fit(&window, insets);
     let dt = time.delta_secs_f64();
-    let mut stop = dt > 0.48;
+    let mut interrupted = false;
     for e in ev.lifecycle.read() {
         match e {
             AppLifecycle::Suspended | AppLifecycle::WillSuspend => {
                 *suspended = true;
-                stop = true;
+                interrupted = true;
                 g.updater.leave();
             }
             AppLifecycle::Running | AppLifecycle::WillResume => {
@@ -226,7 +226,7 @@ pub fn step(
     }
     for e in ev.focus.read() {
         if !e.focused {
-            stop = true;
+            interrupted = true;
             g.updater.leave();
         } else {
             g.updater.resume();
@@ -236,9 +236,7 @@ pub fn step(
     g.dt = dt.min(0.1) as f32;
     g.clock += g.dt;
     g.elapsed += g.dt;
-    if stop || *suspended {
-        g.pause();
-        g.input = default();
+    if g.interrupt_frame(interrupted || *suspended, dt) {
         ev.touch.clear();
         ev.wheel.clear();
         return;

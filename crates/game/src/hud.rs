@@ -9,6 +9,13 @@ const PINK: u32 = 0xed288f;
 const WHITE: u32 = 0xffffff;
 const SOFT: u32 = 0xcecbf6;
 
+fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Rookie => "Новичок",
+        Level::Pro => "Профи",
+    }
+}
+
 #[derive(Clone, PartialEq)]
 enum Paint {
     Block(u32, f32, f32),
@@ -219,7 +226,7 @@ impl Canvas<'_> {
         let h = self.h;
         let full = g.area.size.x;
         let x = if self.wide { full * 0.245 } else { self.center };
-        let y = if self.wide { h * 0.52 } else { h * 0.627 } - g.scroll;
+        let y = if self.wide { h * 0.58 } else { h * 0.627 + 17. } - g.scroll;
         let w = self.w;
         let logo_y = if self.wide {
             h * 0.305
@@ -227,7 +234,7 @@ impl Canvas<'_> {
             (h * 0.154).max(125.)
         } - g.scroll;
         if !self.wide {
-            let top = y - 38.;
+            let top = y - 69.;
             self.layer(
                 rect(full * 0.5, top + h * 0.65, full + 40., h * 1.3),
                 Paint::Block(NAVY, 31., 0.97),
@@ -277,30 +284,62 @@ impl Canvas<'_> {
             WHITE,
         );
         self.logo(x, logo_y, if self.wide { 0.61 } else { 0.93 });
-        let tab = (w - 8.) * 0.5;
-        for (side, name, d) in [(-1., "Старт", Level::Rookie), (1., "Профи", Level::Pro)]
-        {
-            self.button(
-                rect(x + side * (tab + 8.) * 0.5, y, tab, 56.),
-                name,
-                Act::Level(d),
-                if p.level == d { MINT } else { CARD },
+        self.text(rect(x, y - 48., 158., 26.), "СЛОЖНОСТЬ", 16., SOFT);
+        let line = (w - 158.) / 2.;
+        let tab = w * 0.5;
+        self.panel(rect(x, y, w, 60.), CARD, 19.);
+        for (side, d) in [(-1., Level::Rookie), (1., Level::Pro)] {
+            self.bar(
+                rect(x + side * (w - line) * 0.5, y - 48., line, 2.),
+                CARD,
+                0.,
             );
+            let tx = x + side * tab * 0.5;
+            let selected = p.level == d;
+            let pressed = g
+                .input
+                .press
+                .is_some_and(|t| t.action == Some(Act::Level(d)) && !t.moved);
+            if selected {
+                self.panel(rect(tx, y, tab - 8., 52.), MINT, 15.);
+                let check = tx - 54.;
+                self.bar(rect(check - 4., y + 2., 9., 3.5), NAVY, 0.78);
+                self.bar(rect(check + 3., y - 1., 16., 3.5), NAVY, -0.87);
+            } else if pressed {
+                self.panel(rect(tx, y, tab - 8., 52.), NAVY, 15.);
+            }
+            self.text(
+                rect(tx + if selected { 10. } else { 0. }, y, tab - 32., 50.),
+                level_name(d),
+                20.,
+                if selected { NAVY } else { WHITE },
+            );
+            self.hits.push((rect(tx, y, tab, 60.), Act::Level(d)));
         }
-        let play = rect(x, y + 80., w, 78.);
+        let play = rect(x, y + 80., w, 74.);
         self.button(play, "", Act::Race, GOLD);
-        self.trophy(x - 106., y + 80., 1.16, NAVY);
+        let early = stage() < 3;
+        self.trophy(
+            x - if early { 104. } else { w * 0.405 },
+            y + 80.,
+            1.04,
+            NAVY,
+        );
         self.layer(
-            rect(x + 22., y + 77., w - 62., 72.),
+            rect(x + 20., y + 78., w - 60., 69.),
             Paint::Label(
-                if stage() < 3 {
+                if early {
                     "ИГРАТЬ"
                 } else {
-                    "ТУРНИР"
+                    "НАЧАТЬ ТУРНИР"
                 }
                 .into(),
                 NAVY,
-                43.,
+                if early {
+                    40.
+                } else {
+                    ((w - 66.) / 9.4).min(33.)
+                },
                 true,
             ),
             0.,
@@ -583,11 +622,7 @@ impl Canvas<'_> {
                         rect(x, ty - 21., w - 22., 44.),
                         format!(
                             "{}   •   Кубки {}   •   Медали {}",
-                            if profile.level == Level::Rookie {
-                                "Старт"
-                            } else {
-                                "Профи"
-                            },
+                            level_name(profile.level),
                             profile.cups,
                             profile.medals()
                         ),
@@ -1194,6 +1229,51 @@ mod tests {
         let p = center(&ui, act);
         pointer(g, &ui, 12, p, Started);
         pointer(g, &ui, 12, p, Ended);
+    }
+    #[test]
+    fn difficulty_selector_does_not_start_a_race() {
+        let (mut g, _dir) = isolated();
+        for size in [Vec2::new(410., 820.), Vec2::new(790., 416.)] {
+            g.area.size = size;
+            for d in [Level::Pro, Level::Rookie] {
+                tap(&mut g, Act::Level(d));
+                assert_eq!(g.screen, Screen::Home);
+                assert_eq!(g.store.slot().level, d);
+                let (canvas, _) = layout(&g);
+                let has = |label: &str| {
+                    canvas
+                        .layers
+                        .iter()
+                        .any(|l| matches!(&l.paint, Paint::Label(text, ..) if text == label))
+                };
+                assert!(has("СЛОЖНОСТЬ") && has("Новичок") && has("Профи"));
+                assert!(!has("Старт"));
+                assert!(has(if stage() < 3 {
+                    "ИГРАТЬ"
+                } else {
+                    "НАЧАТЬ ТУРНИР"
+                }));
+            }
+            tap(&mut g, Act::Race);
+            assert_eq!(g.screen, Screen::Ready);
+            assert_eq!(g.session.difficulty, Level::Rookie);
+            g.go(Screen::Home);
+        }
+    }
+    #[test]
+    fn loading_the_first_frame_keeps_the_start_line_ready() {
+        let (mut g, _dir) = isolated();
+        tap(&mut g, Act::Race);
+        assert!(g.interrupt_frame(false, 0.8));
+        assert_eq!((g.screen, g.session.tick), (Screen::Ready, 0));
+        assert!(g.interrupt_frame(true, 0.02));
+        assert_eq!(g.screen, Screen::Pause);
+        tap(&mut g, Act::Resume);
+        g.start();
+        assert!(!g.interrupt_frame(false, 1. / 30.));
+        assert_eq!(g.screen, Screen::Run);
+        assert!(g.interrupt_frame(false, 0.8));
+        assert_eq!(g.screen, Screen::Pause);
     }
     #[test]
     fn real_menu_hit_regions_hold_pause_cancel_and_two_fingers() {

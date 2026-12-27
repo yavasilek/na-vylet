@@ -10,6 +10,9 @@ const REPO: &str = "yavasilek/na-vylet";
 const OWNER: &str = "yavasilek";
 const GATE: &str = r".local\share\prepublish\toolsrc\prepublish.ps1";
 
+#[path = "ci.rs"]
+pub(crate) mod ci;
+
 fn api(endpoint: &str, extra: &[&str]) -> Result<String> {
     let path = format!("repos/{REPO}/{endpoint}");
     let mut args = vec![
@@ -105,6 +108,14 @@ fn code_allowed(next: u64, previous: &[u64]) -> bool {
 }
 
 fn check_history(release: &Release, all: &[Value], draft: Option<u64>) -> Result<()> {
+    // До любых сетевых обращений за историческими манифестами. Разрешён только
+    // собственный черновик текущей операции, независимо от результата CI.
+    for item in all.iter().filter(|r| r["tag_name"] == release.tag) {
+        require(
+            item["draft"] == true && draft.is_some() && item["id"].as_u64() == draft,
+            "Этот тег уже занят",
+        )?;
+    }
     let pin = bundle::signer(false)?;
     let mut codes = Vec::new();
     for item in all {
@@ -114,12 +125,6 @@ fn check_history(release: &Release, all: &[Value], draft: Option<u64>) -> Result
         let is_draft = item["draft"]
             .as_bool()
             .ok_or("Неизвестное состояние выпуска")?;
-        if tag == release.tag {
-            require(
-                is_draft && draft.is_some() && item["id"].as_u64() == draft,
-                "Этот тег уже занят",
-            )?;
-        }
         if is_draft
             || item["prerelease"]
                 .as_bool()
@@ -428,6 +433,30 @@ mod tests {
         assert!(!code_allowed(2, &[2, 1]));
         assert!(!code_allowed(4, &[3, 1, 3]));
         assert!(!code_allowed(5, &[1, 6]));
+    }
+
+    #[test]
+    fn publication_paths_never_accept_a_published_tag_or_another_draft() {
+        let release = Release::parse(
+            "VERSION_NAME=1.0.2\nVERSION_CODE=7",
+            "## 1.0.2\n- Исправления",
+        )
+        .unwrap();
+        for (draft, expected) in [
+            (false, None),
+            (false, Some(12)),
+            (true, None),
+            (true, Some(13)),
+        ] {
+            let all =
+                [serde_json::json!({"tag_name":"v1.0.2","id":12,"draft":draft,"prerelease":false})];
+            assert_eq!(
+                check_history(&release, &all, expected)
+                    .unwrap_err()
+                    .to_string(),
+                "Этот тег уже занят"
+            );
+        }
     }
     #[test]
     fn incomplete_or_ambiguous_assets_rejected() {
