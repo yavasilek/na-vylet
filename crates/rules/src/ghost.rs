@@ -15,11 +15,17 @@ pub struct Ghost {
     pub ticks: u32,
     pub timer: bool,
     samples: Vec<[i16; 3]>,
+    // A stationary thrower races the previous score, not a duplicate avatar.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hit_ticks: Vec<u32>,
 }
 fn quantize(r: &Runner) -> [i16; 3] {
     [r.x, r.y, r.z].map(|v| (v * 100.).round() as i16)
 }
 impl Ghost {
+    pub fn hits_at(&self, tick: u32) -> usize {
+        self.hit_ticks.partition_point(|t| *t <= tick)
+    }
     pub fn compatible(&self, game: &Session) -> bool {
         let same_layout = self.seed == game.seed
             || matches!(self.arena, ArenaId::LavaRise | ArenaId::SweepFinal)
@@ -53,15 +59,22 @@ impl Ghost {
 }
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct Recording(Vec<[i16; 3]>);
+pub(super) struct Recording {
+    samples: Vec<[i16; 3]>,
+    hit_ticks: Vec<u32>,
+}
 impl Recording {
     pub fn sample(&mut self, r: &Runner, tick: u32) {
         if tick <= MAX_TICKS && tick.is_multiple_of(STRIDE) {
-            self.0.push(quantize(r));
+            self.samples.push(quantize(r));
+        }
+        if tick <= MAX_TICKS && r.toss.hits > self.hit_ticks.len() {
+            self.hit_ticks.push(tick);
         }
     }
     pub fn rewind(&mut self, tick: u32) {
-        self.0.truncate(1 + (tick / STRIDE) as usize);
+        self.samples.truncate(1 + (tick / STRIDE) as usize);
+        self.hit_ticks.retain(|t| *t <= tick);
     }
     pub fn finish(&self, game: &Session) -> Option<Ghost> {
         if game.kind != PlayKind::Training
@@ -70,7 +83,7 @@ impl Recording {
         {
             return None;
         }
-        let mut samples = self.0.clone();
+        let mut samples = self.samples.clone();
         if !game.tick.is_multiple_of(STRIDE) {
             samples.push(quantize(&game.runners[0]));
         }
@@ -84,6 +97,7 @@ impl Recording {
             ticks: game.tick,
             timer: game.timer_enabled(),
             samples,
+            hit_ticks: self.hit_ticks.clone(),
         })
     }
 }

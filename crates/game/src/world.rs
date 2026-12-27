@@ -10,7 +10,9 @@ use std::{
 mod maze;
 mod motion;
 mod rivals;
+mod stars;
 mod tiles;
+mod toss;
 mod track;
 
 pub(super) use rivals::rival_color;
@@ -34,6 +36,7 @@ enum Shape {
     Rim,
     Number(u8),
     Marker,
+    Star,
 }
 use Shape::*;
 struct Item {
@@ -103,6 +106,7 @@ impl Brush<'_> {
             accent,
             motion,
             sweep,
+            throwing,
             win,
             mark,
         } = pose;
@@ -162,6 +166,17 @@ impl Brush<'_> {
                     -0.224 + 0.28 * pace + 0.47 * win - 0.092 * swing,
                     -0.05 - 0.21 * pace + 0.065 * swing,
                 );
+            let (elbow, wrist) = if side > 0.
+                && let Some(t) = throwing
+            {
+                let reach = (t * 4.).min(1.);
+                let lower = ((t - 0.25) * 1.8).clamp(0., 1.);
+                let upper = v(0.43, 0.98, -0.04).lerp(v(0.36, 1.05, -0.18), reach);
+                let hand = v(0.42, 1.08, -0.20).lerp(v(0.39, 1.17, -0.40), reach);
+                (upper.lerp(elbow, lower), hand.lerp(wrist, lower))
+            } else {
+                (elbow, wrist)
+            };
             self.limb(shoulder, elbow, 0.16, accent);
             self.ball(shoulder, Vec3::splat(0.176), accent);
             self.limb(elbow, wrist, 0.147, kit);
@@ -470,6 +485,7 @@ struct Pose {
     accent: u32,
     motion: Motion,
     sweep: bool,
+    throwing: Option<f32>,
     win: f32,
     mark: Option<Quat>,
 }
@@ -488,6 +504,7 @@ pub fn setup(
         meshes.add(Cylinder::new(0.5, 1.).mesh().resolution(48)),
     );
     mesh.insert(Marker, meshes.add(stadium::marker()));
+    mesh.insert(Star, meshes.add(stars::mesh()));
     mesh.insert(Rim, meshes.add(stadium::disc_rim()));
     mesh.insert(Arena, meshes.add(stadium::stadium(false)));
     let mut mat = HashMap::new();
@@ -557,6 +574,20 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
     let v = Vec3::new;
     let s = &g.session;
     let span = (0.65 / aspect).max(1.);
+    #[cfg(all(debug_assertions, not(target_os = "android")))]
+    if std::env::var_os("NAVYLET_CARDS").is_some() && std::env::var_os("NAVYLET_CAPTURE").is_some()
+    {
+        match s.arena {
+            ArenaId::StarHunt => {
+                return Transform::from_xyz(0., 7.5, 6.1).looking_at(v(0., 0., 0.8), Vec3::Y);
+            }
+            ArenaId::BallToss => {
+                return Transform::from_xyz(-1.9, 2.45, 3.55)
+                    .looking_at(v(0., 1.25, -2.6), Vec3::Y);
+            }
+            _ => {}
+        }
+    }
     if g.showcase() {
         let closet = g.screen == Screen::Closet;
         let dist = if closet { 4.34 } else { 5.05 };
@@ -575,6 +606,12 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
             return super::floor::View::new(g.area, s.floor_state().unwrap().size).camera;
         }
         ArenaId::ChaseMaze => (pos + v(0., 10.8, 4.8) * span, pos + v(0., 0., -1.2)),
+        ArenaId::StarHunt => return super::floor::View::hunt(g.area).camera,
+        ArenaId::BallToss => {
+            let look = v(0., 1., -3.5);
+            let zoom = (0.64 / aspect).max(1.);
+            (look + v(0., 3.7, 9.) * zoom, look)
+        }
         ArenaId::MemoryBridge => {
             // Keep both upcoming rows between the top and bottom controls.
             let zoom = (0.48 / aspect).max(1.);
@@ -678,7 +715,10 @@ pub fn draw(
     let new_start = f.scene != g.scene && g.prior.is_empty();
     let snap = f.scene != g.scene
         || f.view.translation.distance(want.translation) > 4.
-        || s.arena == ArenaId::SymbolFloor;
+        || matches!(
+            s.arena,
+            ArenaId::SymbolFloor | ArenaId::StarHunt | ArenaId::BallToss
+        );
     f.scene = g.scene;
     let (mut tr, mut projection, mut msaa) = cam.into_inner();
     let target_msaa = if f.eco { Msaa::Off } else { Msaa::Sample4 };
@@ -743,6 +783,7 @@ pub fn draw(
                 accent: slot.look.player_color(),
                 motion,
                 sweep: false,
+                throwing: None,
                 win: 0.,
                 mark: None,
             },
@@ -781,6 +822,12 @@ pub fn draw(
         };
         let parts = if matches!(s.arena, ArenaId::RopeRun | ArenaId::StopGo) {
             track::draw(&mut b, &f.parts, &g, pos);
+            &[][..]
+        } else if s.arena == ArenaId::StarHunt {
+            stars::draw(&mut b, &g);
+            &[][..]
+        } else if s.arena == ArenaId::BallToss {
+            toss::draw(&mut b, &g);
             &[][..]
         } else {
             f.parts.as_slice()
@@ -906,8 +953,17 @@ pub fn draw(
                 p.z -= (0.96 + row as f32 * 1.06) * ready;
             }
             let mut scale = 1. - exit;
-            if floor.is_some() {
+            if s.arena == ArenaId::StarHunt && i != 0 {
+                let gap = (0..i)
+                    .filter_map(|j| departure(&s.runners[j]).map(|_| g.position(j).distance(p)))
+                    .fold(f32::INFINITY, f32::min);
+                scale *= 0.48 * ((gap - 0.35) / 0.56).clamp(0., 1.);
+            } else if s.arena == ArenaId::BallToss && i != 0 {
+                scale *= 0.52;
+            } else if floor.is_some() {
                 scale *= 0.78;
+            } else if s.arena == ArenaId::StarHunt {
+                scale *= 1.08;
             } else if maze && i != 0 {
                 // Let the next rival grow into the gap as its neighbour leaves.
                 let gap = (0..i)
@@ -948,7 +1004,7 @@ pub fn draw(
                     });
                 if supported {
                     let lift = match s.arena {
-                        ArenaId::SymbolFloor | ArenaId::MemoryBridge => 0.05,
+                        ArenaId::SymbolFloor | ArenaId::StarHunt | ArenaId::MemoryBridge => 0.05,
                         _ => 0.025,
                     };
                     b.at(
@@ -985,6 +1041,10 @@ pub fn draw(
                     accent,
                     motion,
                     sweep,
+                    throwing: s
+                        .toss_state()
+                        .filter(|t| i == 0 && (t.can_throw || t.ball.is_some()))
+                        .map(|t| t.flight),
                     win: if r.finished || (s.outcome == RoundOutcome::Champion && i == 0) {
                         1.
                     } else {
@@ -1146,6 +1206,7 @@ mod tests {
                 accent: YELLOW,
                 motion,
                 sweep: true,
+                throwing: None,
                 win: 0.,
                 mark: Some(ID),
             },

@@ -19,6 +19,8 @@ enum Course {
     Maze(maze::Maze),
     Floor(floor::Floor),
     Penta(penta::Penta),
+    Stars(stars::Stars),
+    Toss(toss::Toss),
 }
 
 #[derive(Clone, Debug)]
@@ -106,7 +108,13 @@ impl Session {
         let variant = variant % 3;
         // Practice after losing a later stage must recreate exactly its layout.
         // The stage number is not part of the arena's random stream.
-        let round_seed = mix(seed, 78 + arena as u64 + 8 * variant as u64);
+        // Keep the original eight random streams compatible with saved ghosts.
+        let stream = match arena {
+            ArenaId::StarHunt => 500 + 2 * variant as u64,
+            ArenaId::BallToss => 501 + 2 * variant as u64,
+            _ => 78 + arena as u64 + 8 * variant as u64,
+        };
+        let round_seed = mix(seed, stream);
         let rookie = difficulty == Difficulty::Rookie;
         let free = kind == PlayKind::Training && rookie;
         let ctx = Context {
@@ -149,6 +157,14 @@ impl Session {
             ArenaId::Pentasprint => (
                 Course::Penta(penta::Penta::new(ctx, &mut runners)),
                 ctx.choose(70, 55),
+            ),
+            ArenaId::StarHunt => (
+                Course::Stars(stars::Stars::new(ctx, &mut runners)),
+                ctx.choose(60, 45),
+            ),
+            ArenaId::BallToss => (
+                Course::Toss(toss::Toss::new(ctx, &mut runners)),
+                ctx.choose(55, 45),
             ),
         };
         let checkpoint =
@@ -348,6 +364,16 @@ impl Session {
                     track.step(ctx, r, input);
                 }
             }
+            Course::Stars(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+            Course::Toss(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
         }
         self.resolve();
     }
@@ -474,6 +500,18 @@ impl Session {
         };
         Some(penta.state(self.ctx(), &self.runners[0]))
     }
+    pub fn star_state(&self) -> Option<StarState> {
+        let Course::Stars(track) = &self.course else {
+            return None;
+        };
+        Some(track.state(self.ctx(), &self.runners[0]))
+    }
+    pub fn toss_state(&self) -> Option<TossState> {
+        let Course::Toss(track) = &self.course else {
+            return None;
+        };
+        Some(track.state(self.ctx(), &self.runners[0]))
+    }
     pub fn signal_state(&self) -> Option<SignalState> {
         let Course::Stop(signal) = &self.course else {
             return None;
@@ -520,6 +558,8 @@ impl Session {
             Course::Maze(t) => t.hint(ctx, r),
             Course::Floor(t) => t.hint(ctx),
             Course::Penta(t) => t.hint(ctx, r),
+            Course::Stars(t) => t.hint(ctx, r),
+            Course::Toss(t) => t.hint(ctx, r),
         }
     }
     pub fn parts(&self) -> Vec<Part> {
@@ -540,6 +580,8 @@ impl Session {
             Course::Maze(t) => t.parts(ctx, r, parts),
             Course::Floor(t) => t.parts(ctx, parts),
             Course::Penta(t) => t.parts(ctx, parts),
+            Course::Stars(t) => t.parts(ctx, r, parts),
+            Course::Toss(t) => t.parts(ctx, r, parts),
         }
     }
 }
@@ -619,7 +661,7 @@ mod tests {
 
     #[test]
     fn shuffled_arenas_are_distinct_and_practice_keeps_the_second_layout() {
-        let mut seen = [false; 8];
+        let mut seen = [false; ARENAS.len()];
         for seed in 0..100 {
             let mut g = Session::tournament(Pro, seed, true);
             let list = g.playlist;

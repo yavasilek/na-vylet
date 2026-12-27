@@ -76,11 +76,13 @@ pub enum ArenaId {
     ChaseMaze,
     SymbolFloor,
     Pentasprint,
+    StarHunt,
+    BallToss,
 }
 
-pub const ARENAS: [ArenaId; 8] = ArenaId::ALL;
+pub const ARENAS: [ArenaId; 10] = ArenaId::ALL;
 impl ArenaId {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::LavaRise,
         Self::MemoryBridge,
         Self::SweepFinal,
@@ -89,6 +91,8 @@ impl ArenaId {
         Self::ChaseMaze,
         Self::SymbolFloor,
         Self::Pentasprint,
+        Self::StarHunt,
+        Self::BallToss,
     ];
     pub fn title(self) -> &'static str {
         [
@@ -100,6 +104,8 @@ impl ArenaId {
             "Лабиринт погони",
             "Исчезающие плиты",
             "Пять испытаний",
+            "Охота за звёздами",
+            "Меткий бросок",
         ][self as usize]
     }
     pub fn id(self) -> &'static str {
@@ -112,6 +118,8 @@ impl ArenaId {
             "chase_maze",
             "symbol_floor",
             "pentasprint",
+            "star_hunt",
+            "ball_toss",
         ][self as usize]
     }
     pub fn variants(self) -> [&'static str; 3] {
@@ -124,6 +132,8 @@ impl ArenaId {
             ["Квадрат", "Кольца", "Два выхода"],
             ["Один знак", "Два знака", "Серия"],
             ["Стена первой", "Прыжок первым", "Плита первой"],
+            ["Созвездие", "Кольцо", "Зигзаг"],
+            ["Три сектора", "Качели", "Дальний бросок"],
         ][self as usize]
     }
 }
@@ -137,7 +147,7 @@ pub struct Input {
     pub tap: bool,
     pub side: i8,
     pub preview: bool,
-    /// One-shot floor destination in row-major order, independent of jump taps.
+    /// One-shot destination: floor tile in row-major order, star index, or 8 for the portal.
     pub tile: Option<u8>,
 }
 /// Box in world coordinates. Disc is a vertical cylinder, yaw is a Y rotation
@@ -184,8 +194,12 @@ mod penta;
 pub use penta::{PentaStage, PentaState};
 mod session;
 mod signal;
+mod stars;
+mod toss;
 pub use session::{CourseCue, Session};
 pub use signal::SignalState;
+pub use stars::StarState;
+pub use toss::TossState;
 
 pub const AXIS_RADIUS: f32 = 0.28;
 /// Spacing in metres between adjacent Symbol Floor tile centres.
@@ -220,6 +234,8 @@ pub struct Runner {
     maze: maze::Motion,
     floor: floor::Motion,
     penta: penta::Motion,
+    stars: stars::Motion,
+    toss: toss::Motion,
 }
 impl Runner {
     fn new(id: u8, ctx: Context) -> Self {

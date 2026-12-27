@@ -50,7 +50,7 @@ fn count() -> usize {
         1 | 2 => 1,
         3 => 3,
         4 => 7,
-        _ => 8,
+        _ => Arena::ALL.len(),
     }
 }
 fn variants() -> u8 {

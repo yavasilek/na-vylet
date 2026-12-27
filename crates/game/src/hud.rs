@@ -1,5 +1,6 @@
 use super::*;
 mod bridge;
+mod challenges;
 mod penta;
 mod reaction;
 mod records;
@@ -231,13 +232,14 @@ impl Canvas<'_> {
         let h = self.h;
         let full = g.area.size.x;
         let x = if self.wide { full * 0.245 } else { self.center };
-        let y = if self.wide { h * 0.58 } else { h * 0.627 + 17. } - g.scroll;
+        let menu_scroll = if self.wide { 0. } else { g.scroll };
+        let y = if self.wide { h * 0.58 } else { h * 0.627 + 17. } - menu_scroll;
         let w = self.w;
         let logo_y = if self.wide {
             h * 0.305
         } else {
             (h * 0.154).max(125.)
-        } - g.scroll;
+        } - menu_scroll;
         if !self.wide {
             let top = y - 69.;
             self.layer(
@@ -257,7 +259,7 @@ impl Canvas<'_> {
                 0.,
             );
         }
-        let header_y = 40. - if self.wide { 0. } else { g.scroll };
+        let header_y = 40. - menu_scroll;
         self.button(
             rect(x - w / 2. + 66., header_y, 132., 56.),
             if g.store.data.active == 0 {
@@ -399,6 +401,11 @@ impl Canvas<'_> {
                 WHITE,
             );
             self.hits.push((card, Act::Go(Screen::Select(a))));
+            if matches!(a, Arena::StarHunt | Arena::BallToss) && !p.won(a) {
+                let badge = rect(card.min.x + 42., card.max.y - 19., 66., 23.);
+                self.panel(badge, GOLD, 8.);
+                self.text(badge, "НОВОЕ", 13., NAVY);
+            }
         }
         if !self.wide && self.scroll > 8. {
             let v = h * h / (self.scroll + h);
@@ -470,6 +477,14 @@ impl Canvas<'_> {
             self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
         }
         let minimal = g.area.size.y < 550.;
+        if let Some(state) = s.star_state() {
+            self.star_hunt(state);
+            return;
+        }
+        if let Some(state) = s.toss_state() {
+            self.ball_toss(state, ready, left);
+            return;
+        }
         if let Some(state) = s.bridge_state() {
             self.bridge(state, ready, minimal);
             return;
@@ -573,13 +588,7 @@ impl Canvas<'_> {
             if tiles.is_some() && t.start.distance(t.at) <= 62. * 0.12 {
                 return;
             }
-            self.layer(
-                rect(t.start.x, t.start.y, 122., 122.),
-                Paint::Block(DARK, 61., 0.47),
-                0.,
-            );
-            let p = t.start + (t.at - t.start).clamp_length_max(62.);
-            self.layer(rect(p.x, p.y, 55., 55.), Paint::Block(WHITE, 29., 0.72), 0.);
+            self.stick(t);
         } else if ready && !reaction && tiles.is_none() && penta.is_none() {
             let tx = if left { w - 44. } else { 44. };
             let ty = if minimal { h - 43. } else { h - 65. };
@@ -593,6 +602,15 @@ impl Canvas<'_> {
                 6.,
             );
         }
+    }
+    fn stick(&mut self, t: control::Touch) {
+        self.layer(
+            rect(t.start.x, t.start.y, 122., 122.),
+            Paint::Block(DARK, 61., 0.47),
+            0.,
+        );
+        let p = t.start + (t.at - t.start).clamp_length_max(62.);
+        self.layer(rect(p.x, p.y, 55., 55.), Paint::Block(WHITE, 29., 0.72), 0.);
     }
     fn other(&mut self) {
         let g = self.g;
@@ -1013,6 +1031,18 @@ impl Canvas<'_> {
                         bridge.total,
                         me.finish_tick.or(me.out_tick).unwrap_or(s.tick) as f32 / 60.
                     )
+                } else if lost && let Some(state) = s.star_state() {
+                    format!(
+                        "Звёзды  {}/{}   •   {:.1} с",
+                        state.collected,
+                        state.total,
+                        me.out_tick.unwrap_or(s.tick) as f32 / 60.
+                    )
+                } else if lost && let Some(state) = s.toss_state() {
+                    format!(
+                        "Попадания  {}/{}   •   Бросков  {}",
+                        state.hits, state.total, state.attempts
+                    )
                 } else if lost && s.arena == Arena::SweepFinal {
                     format!(
                         "Продержался  {:.1} с",
@@ -1123,6 +1153,8 @@ impl Canvas<'_> {
                             "Ищи открытые проходы",
                             "Замри на нужном знаке",
                             "Смотри на следующий жест",
+                            "Собери звёзды и беги в портал",
+                            "Бросай, когда метка в зелёной зоне",
                         ][s.arena as usize]
                     } else if s.outcome == Outcome::Champion && stage() >= 3 {
                         "Кубок добавлен в профиль"
@@ -1234,7 +1266,17 @@ fn layout(g: &Game) -> (Canvas<'_>, f32) {
     (c, k)
 }
 
+#[cfg(all(debug_assertions, not(target_os = "android")))]
+pub(super) fn home_scroll_limit(g: &Game) -> f32 {
+    layout(g).0.scroll
+}
+
 pub fn draw(mut cmd: Commands, mut hud: ResMut<Hud>, g: Res<Game>) {
+    #[cfg(all(debug_assertions, not(target_os = "android")))]
+    if std::env::var_os("NAVYLET_CARDS").is_some() && std::env::var_os("NAVYLET_CAPTURE").is_some()
+    {
+        return;
+    }
     let (c, k) = layout(&g);
     let scale = g.area.scale * k;
     let origin = if g.area.split.is_some() {
@@ -1327,6 +1369,7 @@ mod tests {
     use super::*;
     use bevy::input::touch::TouchPhase::{Canceled, Ended, Moved, Started};
 
+    mod challenges;
     mod reaction;
     mod tournament;
     mod upgrade;

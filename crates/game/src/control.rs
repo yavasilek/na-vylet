@@ -113,7 +113,8 @@ impl Controls {
 pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: TouchPhase) {
     let local = g.area.local(point);
     let zone = ui.hit(local);
-    let rope_start = g.screen == Screen::Ready && g.session.arena == Arena::RopeRun;
+    let start_only =
+        g.screen == Screen::Ready && matches!(g.session.arena, Arena::RopeRun | Arena::BallToss);
     match phase {
         TouchPhase::Started => {
             let t = Touch {
@@ -138,7 +139,7 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     }
                 } else if matches!(a, Act::Jump | Act::Preview) {
                     g.start();
-                    if !rope_start {
+                    if !start_only {
                         g.act(a);
                     }
                 } else if g.input.press.is_none() {
@@ -151,6 +152,7 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     Arena::LavaRise
                         | Arena::ChaseMaze
                         | Arena::SymbolFloor
+                        | Arena::StarHunt
                         | Arena::StopGo
                         | Arena::Pentasprint
                 );
@@ -162,7 +164,7 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     return;
                 }
                 g.start();
-                if rope_start {
+                if start_only {
                     return;
                 }
                 if arena == Arena::MemoryBridge {
@@ -172,6 +174,14 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 if stick {
                     g.input.stick = Some(t);
                     g.input.next.held = true;
+                }
+                if arena == Arena::StarHunt {
+                    g.input.floor_press = g.session.star_state().and_then(|state| {
+                        floor::View::hunt(g.area)
+                            .pick_star(local, &state)
+                            .map(|index| (0, index))
+                    });
+                    return;
                 }
                 if arena == Arena::SymbolFloor {
                     g.input.floor_press = g.session.floor_state().and_then(|state| {
@@ -221,9 +231,10 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 if let Some((wave, index)) = g.input.floor_press.take()
                     && local.distance(t.start) <= 10.
                     && g.clock - t.since <= 0.4
-                    && g.session
-                        .floor_state()
-                        .is_some_and(|s| s.remaining > 0 && s.wave == wave)
+                    && (g.session.arena == Arena::StarHunt
+                        || g.session
+                            .floor_state()
+                            .is_some_and(|s| s.remaining > 0 && s.wave == wave))
                 {
                     g.input.next.tile = Some(index);
                 }
@@ -406,7 +417,8 @@ pub fn step(
             0
         };
         if keys.any_just_pressed([Space, KeyW, ArrowUp, ArrowDown, KeyS]) || side != 0 {
-            let rope_start = g.screen == Screen::Ready && g.session.arena == Arena::RopeRun;
+            let start_only = g.screen == Screen::Ready
+                && matches!(g.session.arena, Arena::RopeRun | Arena::BallToss);
             g.start();
             if g.session.arena == Arena::MemoryBridge {
                 bridge_input(g, side);
@@ -414,7 +426,9 @@ pub fn step(
                 if keys.just_pressed(Space) || side != 0 {
                     penta_input(g, side);
                 }
-            } else if !rope_start && (keys.just_pressed(Space) || side != 0) {
+            } else if !start_only
+                && (keys.just_pressed(Space) || (side != 0 && g.session.arena != Arena::BallToss))
+            {
                 g.input.next.tap = true;
                 g.input.next.side = side;
             }

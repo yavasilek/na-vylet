@@ -83,6 +83,23 @@ impl Driver {
                     Input::default()
                 }
             }
+            StarHunt => {
+                let state = g.star_state().unwrap();
+                let nearest = (0..state.total)
+                    .filter(|i| state.mask & (1 << i) == 0)
+                    .min_by_key(|&i| {
+                        let [x, _, z] = state.positions[i];
+                        ((p.x - x).hypot(p.z - z) * 1000.) as u32
+                    });
+                Input {
+                    tile: state.target.is_none().then_some(nearest.unwrap_or(8) as u8),
+                    ..Input::default()
+                }
+            }
+            BallToss => Input {
+                tap: g.toss_state().unwrap().on_target,
+                ..Input::default()
+            },
             Pentasprint => {
                 if hint != "Прыгай!" {
                     self.jump_sent = false;
@@ -181,7 +198,7 @@ fn play(g: &mut Session) {
 }
 
 #[test]
-fn all_48_training_modes_can_be_completed_by_visible_cues() {
+fn all_60_training_modes_can_be_completed_by_visible_cues() {
     for arena in ARENAS {
         for variant in 0..3 {
             for difficulty in [Pro, Rookie] {
@@ -307,9 +324,9 @@ fn checkpoint_rewind_discards_the_abandoned_ghost_segment() {
 }
 
 #[test]
-fn generated_mazes_and_tiles_are_playable_across_100_seeds() {
+fn mazes_tiles_stars_and_toss_are_playable_across_100_seeds() {
     for seed in 0..100 {
-        for arena in [ChaseMaze, SymbolFloor] {
+        for arena in [ChaseMaze, SymbolFloor, StarHunt, BallToss] {
             for variant in 0..3 {
                 for difficulty in [Pro, Rookie] {
                     let mut g = Session::training(arena, difficulty, seed, variant);

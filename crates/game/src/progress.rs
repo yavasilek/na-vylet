@@ -44,6 +44,24 @@ pub enum SoundMode {
     All,
 }
 
+// Both profile schemas use ArenaId as an array index. New arenas go at the end.
+const LEGACY_ARENAS: usize = 8;
+const ARENA_COUNT: usize = ArenaId::ALL.len();
+
+fn known_counts(len: usize) -> bool {
+    len == LEGACY_ARENAS || len == ARENA_COUNT
+}
+
+fn read_defeats<'de, D: serde::Deserializer<'de>>(de: D) -> Result<[u8; ARENA_COUNT], D::Error> {
+    let saved = Vec::<u8>::deserialize(de)?;
+    if !known_counts(saved.len()) {
+        return Err(serde::de::Error::custom("unknown number of arena counters"));
+    }
+    let mut counts = [0; ARENA_COUNT];
+    counts[..saved.len()].copy_from_slice(&saved);
+    Ok(counts)
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Slot {
@@ -62,7 +80,8 @@ pub struct Slot {
     pub look: Look,
     pub cups: u32,
     pub best: BTreeMap<String, u32>,
-    pub defeats: [u8; 8],
+    #[serde(default, deserialize_with = "read_defeats")]
+    pub defeats: [u8; ARENA_COUNT],
     pub ghosts: BTreeMap<String, rules::Ghost>,
     pub last_result: u64,
     pub last_cup: u64,
@@ -84,7 +103,7 @@ impl Default for Slot {
             cups: 0,
             best: BTreeMap::new(),
             ghosts: BTreeMap::new(),
-            defeats: [0; 8],
+            defeats: [0; ARENA_COUNT],
             last_result: 0,
             last_cup: 0,
         }
@@ -114,12 +133,13 @@ impl Slot {
         ArenaId::ALL.into_iter().filter(|a| self.won(*a)).count()
     }
     pub fn unlocked(&self) -> Look {
+        let medals = self.medals();
         Look {
             color_index: self.look.color_index,
             stripe: self.won(ArenaId::LavaRise),
-            suit: self.medals() >= 3,
+            suit: medals >= 3,
             trail: self.cups > 0,
-            visor: self.medals() == 8,
+            visor: medals >= 8,
         }
     }
     pub fn record_key(&self, arena: ArenaId, assisted: bool) -> String {
@@ -235,7 +255,17 @@ fn read(path: &Path, schema: u32) -> Read {
             let Some(version) = raw.get("schema").and_then(|v| v.as_u64()) else {
                 return Read::Damaged;
             };
-            if version > schema as u64 {
+            // A future release may add more arenas without changing the outer
+            // schema. Never replace its progress with an older backup.
+            if version > schema as u64
+                || raw["slots"].as_array().is_some_and(|slots| {
+                    slots.iter().any(|slot| {
+                        slot["defeats"]
+                            .as_array()
+                            .is_some_and(|a| !known_counts(a.len()))
+                    })
+                })
+            {
                 return Read::Newer;
             }
             let Ok(mut d) = serde_json::from_value::<Data>(raw) else {
@@ -245,9 +275,7 @@ fn read(path: &Path, schema: u32) -> Read {
                 return Read::Damaged;
             }
             if d.schema == 1 && schema == 2 {
-                for slot in &mut d.slots {
-                    slot.left = false;
-                }
+                // Missing left-handed controls default to false in Slot.
                 d.schema = 2;
             }
             for slot in &d.slots {
@@ -416,6 +444,125 @@ mod tests {
         assert_eq!(b.data.active, 1);
         assert!(b.save());
         assert!(!Store::load(dir.path().to_owned(), 1).save());
+    }
+    #[test]
+    fn eight_arena_profiles_keep_both_slots_and_the_previous_file() {
+        for schema in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("profiles.json");
+            let old = serde_json::json!({
+                "schema": schema, "active": 1,
+                "slots": [
+                    {"level":"rookie", "defeats":[0,1,2,3,4,5,6,255],
+                     "best":{"lava_rise/start/normal":2197}, "sound":false,
+                     "look":{"color_index":5,"stripe":true}, "last_result":33,
+                     "ghosts":{"lava_rise/start/normal/0":{
+                         "version":1,"arena":"lava_rise","difficulty":"rookie","seed":42,
+                         "variant":0,"assistance":false,"ticks":3,"timer":false,
+                         "samples":[[0,0,0],[0,0,-13]]
+                     }}},
+                    {"level":"pro","defeats":[8,7,6,5,4,3,2,1],
+                     "best":{"pentasprint/pro/help":1611},"left":schema == 2,
+                     "cups":4,"last_cup":51,"played_tournament":true}
+                ]
+            });
+            let bytes = serde_json::to_vec(&old).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let mut store = Store::load(dir.path().to_owned(), 2);
+            assert!(store.warning.is_none());
+            assert_eq!(
+                (store.data.schema, store.data.active, store.data.serial),
+                (2, 1, 51)
+            );
+            let [one, two] = &store.data.slots;
+            assert_eq!(one.defeats, [0, 1, 2, 3, 4, 5, 6, 255, 0, 0]);
+            assert_eq!(two.defeats, [8, 7, 6, 5, 4, 3, 2, 1, 0, 0]);
+            assert!(!one.sound && one.look.stripe && !one.left);
+            assert_eq!(one.look.color_index, 5);
+            assert_eq!(two.left, schema == 2);
+            assert_eq!(one.ghosts["lava_rise/start/normal/0"].seed, 42);
+            assert_eq!(
+                one.best_ticks(ArenaId::LavaRise, one.level, false),
+                Some(2197)
+            );
+            assert_eq!(
+                two.best_ticks(ArenaId::Pentasprint, two.level, true),
+                Some(1611)
+            );
+            assert_eq!((one.last_result, two.cups, two.last_cup), (33, 4, 51));
+            assert!(two.played_tournament);
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            assert!(store.save());
+            assert_eq!(fs::read(dir.path().join("profiles.bak")).unwrap(), bytes);
+            assert_eq!(Store::load(dir.path().to_owned(), 2).data, store.data);
+        }
+    }
+    #[test]
+    fn new_arenas_extend_the_saved_order_and_keep_the_visor() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::load(dir.path().to_owned(), 2);
+        let slot = store.edit();
+        let ids = [
+            "lava_rise",
+            "memory_bridge",
+            "sweep_final",
+            "stop_go",
+            "rope_run",
+            "chase_maze",
+            "symbol_floor",
+            "pentasprint",
+            "star_hunt",
+            "ball_toss",
+        ];
+        for (i, arena) in ArenaId::ALL.into_iter().enumerate() {
+            assert_eq!((arena as usize, arena.id()), (i, ids[i]));
+            if i < LEGACY_ARENAS {
+                slot.best.insert(format!("{}/start/normal", ids[i]), 999);
+                assert_eq!(slot.unlocked().visor, i == 7);
+            }
+        }
+        slot.look.visor = true;
+        for (i, arena) in [ArenaId::StarHunt, ArenaId::BallToss]
+            .into_iter()
+            .enumerate()
+        {
+            let mut round = Session::training(arena, slot.level, 42, 0);
+            round.outcome = RoundOutcome::Lost(rules::LossReason::Timeout);
+            let id = 1 + i as u64 * 2;
+            slot.record(&round, id, 0, true);
+            assert_eq!(slot.defeats[arena as usize], 1);
+            assert_eq!(slot.defeats.iter().sum::<u8>(), 1);
+            round.tick = 600 + i as u32;
+            round.outcome = RoundOutcome::Completed;
+            slot.record(&round, id + 1, 0, true);
+            assert_eq!(slot.defeats[arena as usize], 0);
+            assert_eq!(slot.best_ticks(arena, slot.level, false), Some(round.tick));
+            assert_eq!(slot.medals(), 9 + i);
+            assert!(slot.unlocked().visor && slot.look.visor);
+        }
+        slot.defeats[ArenaId::BallToss as usize] = 2;
+        store.data.serial = 4;
+        assert!(store.save());
+        let loaded = Store::load(dir.path().to_owned(), 2);
+        assert_eq!(loaded.data, store.data);
+        assert!(loaded.slot().unlocked().visor);
+        assert_eq!(loaded.data.slots[1], Data::default().slots[1]);
+    }
+    #[test]
+    fn unsupported_counts_cannot_be_overwritten_even_with_a_valid_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let mut store = Store::load(dir.path().to_owned(), 2);
+        assert!(store.save());
+        for len in [9, 11] {
+            let mut file = serde_json::to_value(&store.data).unwrap();
+            file["slots"][1]["defeats"] = serde_json::json!(vec![1; len]);
+            let bytes = serde_json::to_vec(&file).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            assert!(!Store::load(dir.path().to_owned(), 2).save());
+            assert!(!store.save());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
     }
     #[test]
     fn damaged_copy_and_newer_version_are_not_lost() {

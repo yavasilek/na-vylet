@@ -16,6 +16,12 @@ pub struct View {
 }
 impl View {
     pub fn new(area: Area, size: usize) -> Self {
+        Self::frame(area, size, size as f32 * FLOOR_CELL * 0.5)
+    }
+    pub fn hunt(area: Area) -> Self {
+        Self::frame(area, 0, 5.25)
+    }
+    fn frame(area: Area, size: usize, half: f32) -> Self {
         let Vec2 { x: w, y: h } = area.size;
         let center = area.viewport.center();
         let focal = area.viewport.height() * 0.5 / (fov(w / h) * 0.5).tan();
@@ -24,7 +30,6 @@ impl View {
         let free = (h - focus.y - if wide { 57. } else { 91. }).max(1.);
         let lateral = w * 0.5 - if wide { 207. } else { 17. };
         let axis = Vec3::new(0., 1., 0.37).normalize();
-        let half = size as f32 * FLOOR_CELL * 0.5;
         // The nearest two corners govern the perspective footprint.
         let distance = half * (axis.z + focal * (1. / lateral).max(axis.y / free));
         let mut camera =
@@ -38,6 +43,22 @@ impl View {
             focal,
             size,
         }
+    }
+    pub fn project(&self, pos: [f32; 3]) -> Vec2 {
+        let v = self.camera.rotation.inverse() * (Vec3::from(pos) - self.camera.translation);
+        self.center + Vec2::new(v.x, -v.y) * self.focal / -v.z
+    }
+    pub fn pick_star(&self, at: Vec2, state: &rules::StarState) -> Option<u8> {
+        // Pick the projected centres of the floating stars, not their shadows.
+        if state.collected == state.total {
+            return (self.project(state.portal).distance(at) <= 48.).then_some(8);
+        }
+        (0..state.total)
+            .filter(|i| state.mask & (1 << i) == 0)
+            .map(|i| (i, self.project(state.positions[i]).distance(at)))
+            .filter(|&(_, d)| d <= 32.)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i as u8)
     }
     pub fn pick(&self, at: Vec2) -> Option<u8> {
         let p = at - self.center;
@@ -59,6 +80,58 @@ impl View {
 mod tests {
     use super::*;
     use bevy::camera::CameraProjection;
+    #[test]
+    fn hunt_uses_the_visible_star_and_portal_centres_even_beside_a_hinge() {
+        for (w, h, pad) in [
+            (432, 960, [0; 4]),
+            (720, 1280, [0, 40, 0, 24]),
+            (768, 768, [0; 4]),
+            (940, 484, [55, 0, 10, 9]),
+            (1280, 800, [670, 0, 0, 0]),
+            (720, 2160, [0; 4]),
+        ] {
+            let win = Window {
+                resolution: WindowResolution::new(w, h),
+                ..default()
+            };
+            let area = Area::fit(&win, pad);
+            let view = View::hunt(area);
+            let matrix = PerspectiveProjection {
+                fov: fov(area.size.x / area.size.y),
+                aspect_ratio: area.viewport.width() / area.viewport.height(),
+                ..default()
+            }
+            .get_clip_from_view()
+                * view.camera.to_matrix().inverse();
+            let pixel = |p: [f32; 3]| {
+                let ndc = matrix.project_point3(Vec3::from(p));
+                let at = area.viewport.center()
+                    + ndc.truncate() * Vec2::new(0.5, -0.5) * area.viewport.size();
+                assert!(
+                    at.x > 12.
+                        && at.x < area.size.x - 12.
+                        && at.y > 74.
+                        && at.y < area.size.y - 54.
+                );
+                at
+            };
+            for variant in 0..3 {
+                let mut state = Session::training(Arena::StarHunt, Level::Pro, 7, variant)
+                    .star_state()
+                    .unwrap();
+                for i in 0..state.total {
+                    assert_eq!(
+                        view.pick_star(pixel(state.positions[i]), &state),
+                        Some(i as u8)
+                    );
+                }
+                let gate = pixel(state.portal);
+                assert_ne!(view.pick_star(gate, &state), Some(8));
+                state.collected = state.total;
+                assert_eq!(view.pick_star(gate, &state), Some(8));
+            }
+        }
+    }
     #[test]
     fn projected_tiles_stay_on_screen_and_round_trip_at_all_layouts() {
         for (width, height, insets) in [

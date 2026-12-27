@@ -112,8 +112,17 @@ fn record(
         "rope-high",
         "rope-jump",
         "rope-boost",
+        "stars",
+        "toss",
+        "new-maps",
+        "star-portal",
+        "toss-flight",
     ];
-    let end = if run.thumbs { 8 } else { modes.len() as u32 };
+    let end = if run.thumbs {
+        Arena::ALL.len() as u32
+    } else {
+        modes.len() as u32
+    };
     if n >= end {
         if !run.thumbs && n < end + 21 {
             if frame == 0 {
@@ -183,6 +192,12 @@ fn record(
     if run.thumbs {
         if frame == 0 {
             g.session = Session::training(Arena::ALL[n as usize], Level::Rookie, 27, 0);
+            if g.session.arena == Arena::BallToss {
+                while !g.session.toss_state().unwrap().on_target {
+                    g.session.step(Input::default());
+                    assert!(g.session.tick < 300);
+                }
+            }
             if n == 0 {
                 for _ in 0..945 {
                     g.session.step(Input {
@@ -391,10 +406,50 @@ fn record(
                 }
                 g.start();
             }
+            34 | 37 => {
+                g.session = Session::training(Arena::StarHunt, Level::Rookie, 27, 0);
+                g.ready();
+                if n == 37 {
+                    g.start();
+                    for tile in [0, 4, 2, 1, 3] {
+                        g.session.step(Input {
+                            tile: Some(tile),
+                            ..default()
+                        });
+                        while g.session.star_state().unwrap().target.is_some() {
+                            g.session.step(Input::default());
+                            assert!(g.session.tick < 1800);
+                        }
+                    }
+                    assert_eq!(g.session.star_state().unwrap().collected, 5);
+                }
+            }
+            35 | 38 => {
+                g.session = Session::training(Arena::BallToss, Level::Rookie, 27, 1);
+                g.ready();
+                g.start();
+                while !g.session.toss_state().unwrap().on_target {
+                    g.session.step(Input::default());
+                    assert!(g.session.tick < 300);
+                }
+                if n == 38 {
+                    g.session.step(Input {
+                        tap: true,
+                        ..default()
+                    });
+                    for _ in 0..18 {
+                        g.session.step(Input::default());
+                    }
+                }
+            }
+            36 => {
+                g.go(Screen::Home);
+                g.scroll = hud::home_scroll_limit(&g);
+            }
             _ => {}
         }
     }
-    if (24..=33).contains(&n) {
+    if (24..=38).contains(&n) {
         // Cancel this frame's dt before the input system advances the clock.
         g.accumulator = -time.delta_secs_f64();
     }
