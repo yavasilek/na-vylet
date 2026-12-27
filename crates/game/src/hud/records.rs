@@ -92,11 +92,19 @@ impl Canvas<'_> {
         let column = if wide { (width - 18.) / 2. } else { w };
         let offset = (width - column) / 2.;
         let k = column / w;
+        // Other dialogs stop growing at 760. In portrait, give the records
+        // the extra height up to twelve full-size rows while keeping the insets.
+        let height = self.h.min(1028.);
+        let extra = (height - 760.).max(0.) / 2.;
+        let top = top - extra;
+        let bottom = bottom + extra;
+        if wide || extra > 0. {
+            self.panel(rect(x, self.h / 2., width + 36., height - 16.), NAVY, 26.);
+        }
         let player = format!("Профиль {}   •   {name}", profile + 1);
         let cups = format!("Кубки {}", slot.cups);
         let (levels, modes) = if wide {
             let y = top + 5.;
-            self.panel(rect(x, self.h / 2., width + 36., self.h - 16.), NAVY, 26.);
             self.text(rect(x, y, width * 0.4, 56.), "Мои рекорды", 42., WHITE);
             self.text(
                 rect(x - width * 0.35, y, width * 0.28, 44.),
@@ -145,8 +153,11 @@ impl Canvas<'_> {
         } else {
             scores.len()
         };
-        let row_space = bottom - 94. - (top + 210.);
+        let footer = if wide { 94. } else { 42. };
+        let row_space = bottom - footer - (top + 210.);
         let pitch = (row_space / rows as f32).min(56. * k);
+        // The ribbons are taller than the disc. Keep both inside the row.
+        let medal_scale = k.min((pitch - 3. * k) / 32.);
         let start = top + 210. + (row_space - pitch * rows as f32) * 0.5;
         self.text(
             if wide {
@@ -183,7 +194,7 @@ impl Canvas<'_> {
                 if row % 2 == 0 { CARD } else { 0x251c50 },
                 10. * k,
             );
-            self.medal(cx - column * 0.5 + 23. * k, y, score.is_some(), k);
+            self.medal(cx - column * 0.5 + 23. * k, y, score.is_some(), medal_scale);
             self.text(
                 rect(cx - 35. * k, y, column - 162. * k, pitch - 4. * k),
                 arena.title(),
@@ -210,27 +221,38 @@ impl Canvas<'_> {
             .take(available)
             .filter(|&item| item)
             .count();
-        let y = bottom - if wide { 28. } else { 65. };
+        let (caption, meter, back) = if wide {
+            let y = bottom - 28.;
+            (
+                rect(x - offset - 67. * k, y, column - 134. * k, 30. * k),
+                rect(x - offset + column * 0.5 - 65. * k, y, 118. * k, 9. * k),
+                rect(x + offset, y, column, 104.),
+            )
+        } else {
+            // The label and meter share the footer with Back, freeing a row
+            // of height on the smallest portrait screens.
+            (
+                rect(x - 67., bottom - 11., w - 134., 28.),
+                rect(x - 67., bottom + 13., w - 184., 9.),
+                rect(x + w * 0.5 - 60., bottom, 120., 56.),
+            )
+        };
         self.text(
-            rect(x - offset - 67. * k, y, column - 134. * k, 30. * k),
+            caption,
             format!("Награды профиля  {unlocked} из {available}"),
             17. * k,
             WHITE,
         );
-        let segment = 118. * k / available as f32;
+        let segment = meter.width() / available as f32;
         for i in 0..available {
-            let cx = x - offset + column * 0.5 - 124. * k + (i as f32 + 0.5) * segment;
+            let cx = meter.min.x + (i as f32 + 0.5) * segment;
             self.panel(
-                rect(cx, y, segment - 4. * k, 9. * k),
+                rect(cx, meter.center().y, segment - 4. * k, meter.height()),
                 if i < unlocked { GOLD } else { 0x8075b0 },
                 4. * k,
             );
         }
-        if wide {
-            self.button(rect(x + offset, y, column, 104.), "Назад", Act::Back, CARD);
-        } else {
-            self.action(bottom, "Назад", Act::Back, CARD);
-        }
+        self.button(back, "Назад", Act::Back, CARD);
     }
 }
 
@@ -302,18 +324,35 @@ mod tests {
             );
         }
         if stage() >= 5 {
-            assert_eq!(count(), 10);
+            assert_eq!(count(), 12);
         }
         for size in [
             Vec2::new(410., 744.),
+            Vec2::new(410., 760.),
             Vec2::new(410., 911.),
+            Vec2::new(410., 1028.),
+            Vec2::new(410., 1210.),
             Vec2::new(780., 744.),
             Vec2::new(790., 680.),
             Vec2::new(796., 416.),
             Vec2::new(924., 416.),
+            Vec2::new(1210., 416.),
         ] {
             game.area.size = size;
             let (canvas, scale) = layout(&game);
+            let mut labels = Vec::<Rect>::new();
+            for layer in &canvas.layers {
+                if let Paint::Label(text, _, font, _) = &layer.paint {
+                    let r = layer.rect;
+                    assert!((font * scale).round() >= 15., "{size:?} {text}");
+                    assert!(r.min.min_element() >= 0. && (r.max * scale).cmple(size).all());
+                    assert!(
+                        labels.iter().all(|other| r.intersect(*other).is_empty()),
+                        "{size:?} {text}"
+                    );
+                    labels.push(r);
+                }
+            }
             let label = |text: &str| {
                 canvas
                     .layers
@@ -327,10 +366,28 @@ mod tests {
                     })
                     .unwrap_or_else(|| panic!("{size:?} {text}"))
             };
+            for heading in [
+                "Мои рекорды",
+                "Профиль 1   •   Молния",
+                "Кубки 0",
+                "Новичок",
+                "Профи",
+                "Без помощи",
+                "С помощью",
+            ] {
+                label(heading);
+            }
+            if !canvas.wide {
+                label("Рекорд");
+            }
             label(&format!("Пройдено {} из {}", count(), count()));
             let mut medals = canvas.layers.iter().filter_map(|layer| {
                 matches!(layer.paint, Paint::Block(MEDAL_EDGE, ..)).then_some(layer.rect)
             });
+            let mut ribbons = canvas
+                .layers
+                .iter()
+                .filter(|layer| matches!(layer.paint, Paint::Block(PINK, ..)));
             let mut occupied = Vec::<Rect>::new();
             for (i, arena) in Arena::ALL.into_iter().take(count()).enumerate() {
                 let name = label(arena.title());
@@ -339,6 +396,28 @@ mod tests {
                 assert!(medal.max.x < name.min.x && name.max.x < time.min.x);
                 assert!((name.center().y - time.center().y).abs() < 0.1);
                 assert!(medal.min.y < name.center().y && name.center().y < medal.max.y);
+                if !canvas.wide && i > 0 {
+                    let previous = label(Arena::ALL[i - 1].title());
+                    let spacing = name.center().y - previous.center().y;
+                    assert!(spacing >= 32., "{size:?} {spacing}");
+                    if size.y >= 1028. {
+                        assert!((spacing - 56.).abs() < 0.1);
+                    }
+                }
+                for _ in 0..2 {
+                    let ribbon = ribbons.next().unwrap();
+                    let (sin, cos) = ribbon.angle.sin_cos();
+                    let extent =
+                        (ribbon.rect.width() * sin.abs() + ribbon.rect.height() * cos.abs()) / 2.;
+                    assert!(
+                        ribbon.rect.center().y - extent >= name.min.y,
+                        "{size:?} {i}"
+                    );
+                    assert!(
+                        ribbon.rect.center().y + extent <= name.max.y,
+                        "{size:?} {i}"
+                    );
+                }
                 for r in [name, time, medal] {
                     assert!(r.min.min_element() >= 0. && (r.max * scale).cmple(size).all());
                     assert!(occupied.iter().all(|other| r.intersect(*other).is_empty()));
@@ -352,6 +431,7 @@ mod tests {
                 }
             }
             assert!(medals.next().is_none());
+            assert!(ribbons.next().is_none());
             assert!(canvas.hits.iter().all(|(r, _)| r.height() * scale >= 56.));
         }
     }

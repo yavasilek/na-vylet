@@ -92,6 +92,8 @@ enum Act {
     Parents,
     Update(Action),
     Page(i8),
+    NewMaps,
+    Guard(i8),
     Race,
     Train(Arena, u8),
     Ghost(Arena),
@@ -384,6 +386,15 @@ impl Game {
                 }
             }
             Act::Page(n) => self.page = self.page.saturating_add_signed(n as isize),
+            Act::NewMaps => self.scroll = hud::home_scroll_limit(self),
+            Act::Guard(side) => {
+                if self.screen == Screen::Run
+                    && self.session.keeper_state().is_some_and(|s| s.can_move)
+                {
+                    self.input.next.tap = true;
+                    self.input.next.side = side;
+                }
+            }
             Act::Race => self.race(),
             Act::Train(a, v) => self.train(a, v, false),
             Act::Ghost(a) => {

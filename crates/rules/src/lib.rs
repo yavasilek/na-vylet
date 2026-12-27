@@ -78,11 +78,13 @@ pub enum ArenaId {
     Pentasprint,
     StarHunt,
     BallToss,
+    IceSlalom,
+    GoalKeeper,
 }
 
-pub const ARENAS: [ArenaId; 10] = ArenaId::ALL;
+pub const ARENAS: [ArenaId; 12] = ArenaId::ALL;
 impl ArenaId {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::LavaRise,
         Self::MemoryBridge,
         Self::SweepFinal,
@@ -93,6 +95,8 @@ impl ArenaId {
         Self::Pentasprint,
         Self::StarHunt,
         Self::BallToss,
+        Self::IceSlalom,
+        Self::GoalKeeper,
     ];
     pub fn title(self) -> &'static str {
         [
@@ -106,6 +110,8 @@ impl ArenaId {
             "Пять испытаний",
             "Охота за звёздами",
             "Меткий бросок",
+            "Ледовый слалом",
+            "Вратарь",
         ][self as usize]
     }
     pub fn id(self) -> &'static str {
@@ -120,6 +126,8 @@ impl ArenaId {
             "pentasprint",
             "star_hunt",
             "ball_toss",
+            "ice_slalom",
+            "goal_keeper",
         ][self as usize]
     }
     pub fn variants(self) -> [&'static str; 3] {
@@ -134,6 +142,8 @@ impl ArenaId {
             ["Стена первой", "Прыжок первым", "Плита первой"],
             ["Созвездие", "Кольцо", "Зигзаг"],
             ["Три сектора", "Качели", "Дальний бросок"],
+            ["Виражи", "Змейка", "Скользящие ворота"],
+            ["Пенальти", "С отскоком", "Кручёный мяч"],
         ][self as usize]
     }
 }
@@ -187,13 +197,17 @@ pub use floor::FloorState;
 mod ghost;
 pub use ghost::Ghost;
 mod jump;
+mod keeper;
 pub use jump::RopeState;
+pub use keeper::KeeperState;
 mod lava;
 mod maze;
 mod penta;
 pub use penta::{PentaStage, PentaState};
 mod session;
 mod signal;
+mod slalom;
+pub use slalom::SlalomState;
 mod stars;
 mod toss;
 pub use session::{CourseCue, Session};
@@ -236,6 +250,8 @@ pub struct Runner {
     penta: penta::Motion,
     stars: stars::Motion,
     toss: toss::Motion,
+    slalom: slalom::Motion,
+    keeper: keeper::Motion,
 }
 impl Runner {
     fn new(id: u8, ctx: Context) -> Self {

@@ -117,6 +117,13 @@ fn record(
         "new-maps",
         "star-portal",
         "toss-flight",
+        "slalom",
+        "slalom-moving",
+        "keeper",
+        "keeper-bounce",
+        "keeper-save",
+        "slalom-crowd",
+        "keeper-curl",
     ];
     let end = if run.thumbs {
         Arena::ALL.len() as u32
@@ -192,6 +199,22 @@ fn record(
     if run.thumbs {
         if frame == 0 {
             g.session = Session::training(Arena::ALL[n as usize], Level::Rookie, 27, 0);
+            if g.session.arena == Arena::IceSlalom {
+                for _ in 0..138 {
+                    let x = g.session.slalom_state().unwrap().target * 0.68;
+                    g.session.step(Input {
+                        held: true,
+                        x,
+                        ..default()
+                    });
+                }
+            }
+            if g.session.arena == Arena::GoalKeeper {
+                while g.session.keeper_state().unwrap().eta > 0.19 {
+                    g.session.step(Input::default());
+                    assert!(g.session.tick < 140);
+                }
+            }
             if g.session.arena == Arena::BallToss {
                 while !g.session.toss_state().unwrap().on_target {
                     g.session.step(Input::default());
@@ -446,10 +469,57 @@ fn record(
                 g.go(Screen::Home);
                 g.scroll = hud::home_scroll_limit(&g);
             }
+            39 | 40 | 44 => {
+                g.session = match n {
+                    39 => Session::training(Arena::IceSlalom, Level::Rookie, 27, 0),
+                    40 => Session::training(Arena::IceSlalom, Level::Pro, 45, 2),
+                    _ => (0..300)
+                        .map(|seed| Session::tournament(Level::Rookie, seed, true))
+                        .find(|session| session.arena == Arena::IceSlalom)
+                        .unwrap(),
+                };
+                g.ready();
+                if n != 39 {
+                    g.start();
+                    for _ in 0..if n == 40 { 245 } else { 347 } {
+                        let state = g.session.slalom_state().unwrap();
+                        let x = state.target;
+                        g.session.step(Input {
+                            held: true,
+                            x,
+                            ..default()
+                        });
+                    }
+                }
+            }
+            41..=43 | 45 => {
+                let v = match n {
+                    42 => 1,
+                    45 => 2,
+                    _ => 0,
+                };
+                g.session = Session::training(Arena::GoalKeeper, Level::Rookie, 27, v);
+                g.ready();
+                if n != 41 {
+                    g.start();
+                    for _ in 0..match n {
+                        42 => 102,
+                        43 => 132,
+                        _ => 92,
+                    } {
+                        let state = g.session.keeper_state().unwrap();
+                        g.session.step(Input {
+                            tap: n == 43 && state.choice.is_none(),
+                            side: state.target.unwrap_or_default(),
+                            ..default()
+                        });
+                    }
+                }
+            }
             _ => {}
         }
     }
-    if (24..=38).contains(&n) {
+    if (24..=45).contains(&n) {
         // Cancel this frame's dt before the input system advances the clock.
         g.accumulator = -time.delta_secs_f64();
     }

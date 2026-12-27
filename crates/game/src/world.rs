@@ -7,9 +7,11 @@ use std::{
     f32::consts::{FRAC_PI_2, PI},
 };
 
+mod keeper;
 mod maze;
 mod motion;
 mod rivals;
+mod slalom;
 mod stars;
 mod tiles;
 mod toss;
@@ -37,6 +39,8 @@ enum Shape {
     Number(u8),
     Marker,
     Star,
+    Slope,
+    Alps,
 }
 use Shape::*;
 struct Item {
@@ -106,6 +110,7 @@ impl Brush<'_> {
             accent,
             motion,
             sweep,
+            sport,
             throwing,
             win,
             mark,
@@ -118,7 +123,13 @@ impl Brush<'_> {
             drive,
             ..
         } = motion;
-        let pace = motion.pace * (1. - 0.72 * jump) * (1. - 0.48 * landing);
+        let skiing = sport == Some(ArenaId::IceSlalom);
+        let catching = sport == Some(ArenaId::GoalKeeper);
+        let pace = if skiing || catching {
+            0.
+        } else {
+            motion.pace * (1. - 0.72 * jump) * (1. - 0.48 * landing)
+        };
         let hero = number == 17;
         let kit = if hero && look.suit {
             0x203dd6
@@ -166,7 +177,18 @@ impl Brush<'_> {
                     -0.224 + 0.28 * pace + 0.47 * win - 0.092 * swing,
                     -0.05 - 0.21 * pace + 0.065 * swing,
                 );
-            let (elbow, wrist) = if side > 0.
+            let (elbow, wrist) = if catching {
+                let lift = (jump * 1.7).min(1.) * 0.16;
+                (
+                    shoulder + v(side * 0.219, 0.02, -0.151),
+                    shoulder + v(side * 0.215, 0.211 + lift, -0.325),
+                )
+            } else if skiing {
+                (
+                    shoulder + v(side * 0.19, -0.155, 0.093),
+                    shoulder + v(side * 0.265, -0.237, -0.125),
+                )
+            } else if side > 0.
                 && let Some(t) = throwing
             {
                 let reach = (t * 4.).min(1.);
@@ -181,7 +203,17 @@ impl Brush<'_> {
             self.ball(shoulder, Vec3::splat(0.176), accent);
             self.limb(elbow, wrist, 0.147, kit);
             self.ball(elbow.lerp(wrist, 0.67), Vec3::splat(0.151), accent);
-            self.ball(wrist, v(0.158, 0.184, 0.17), INK);
+            if catching {
+                self.ball(wrist, v(0.252, 0.29, 0.164), WHITE);
+                self.ball(wrist + v(0., -0.078, 0.023), v(0.257, 0.092, 0.176), accent);
+                self.ball(
+                    wrist + v(-side * 0.116, -0.01, -0.03),
+                    v(0.108, 0.143, 0.133),
+                    WHITE,
+                );
+            } else {
+                self.ball(wrist, v(0.158, 0.184, 0.17), INK);
+            }
             let thigh = hip + v(0.12 * side, 0., 0.);
             let knee = thigh
                 + v(
@@ -203,6 +235,23 @@ impl Brush<'_> {
             // Offset each shoe independently on ramps. Raised feet follow
             // the same arc relative to the surface as they do on flat ground.
             foot.y += motion.grade.dot(Vec2::new(foot.x, foot.z));
+            if skiing {
+                foot.y = 0.14;
+                let ski = v(foot.x, 0.045, foot.z - 0.11);
+                self.cube(ski, v(0.177, 0.065, 1.52), INK);
+                self.cube(ski + Vec3::Y * 0.037, v(0.166, 0.022, 1.5), accent);
+                self.shape(
+                    Shape::Box,
+                    ski + v(0., 0.043, -0.83),
+                    Quat::from_rotation_x(0.47),
+                    v(0.173, 0.069, 0.216),
+                    WHITE,
+                );
+                self.cube(ski + v(0., 0.055, 0.59), v(0.169, 0.019, 0.101), WHITE);
+                let end = v(side * 0.53, 0.065, 0.83);
+                self.limb(wrist, end, 0.036, WHITE);
+                self.ball(end + Vec3::Y * 0.035, v(0.117, 0.046, 0.117), INK);
+            }
             self.limb(thigh, knee, 0.208, kit);
             self.limb(
                 thigh + v(0.079 * side, 0., 0.),
@@ -485,6 +534,7 @@ struct Pose {
     accent: u32,
     motion: Motion,
     sweep: bool,
+    sport: Option<ArenaId>,
     throwing: Option<f32>,
     win: f32,
     mark: Option<Quat>,
@@ -505,6 +555,8 @@ pub fn setup(
     );
     mesh.insert(Marker, meshes.add(stadium::marker()));
     mesh.insert(Star, meshes.add(stars::mesh()));
+    mesh.insert(Slope, meshes.add(slalom::slope()));
+    mesh.insert(Alps, meshes.add(slalom::alps()));
     mesh.insert(Rim, meshes.add(stadium::disc_rim()));
     mesh.insert(Arena, meshes.add(stadium::stadium(false)));
     let mut mat = HashMap::new();
@@ -578,6 +630,14 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
     if std::env::var_os("NAVYLET_CARDS").is_some() && std::env::var_os("NAVYLET_CAPTURE").is_some()
     {
         match s.arena {
+            ArenaId::IceSlalom => {
+                return Transform::from_xyz(pos.x + 1.25, 2.34, pos.z + 3.35)
+                    .looking_at(v(pos.x * 0.35, 0.65, pos.z - 4.7), Vec3::Y);
+            }
+            ArenaId::GoalKeeper => {
+                return Transform::from_xyz(-1.3, 3.35, 4.26)
+                    .looking_at(v(0., 0.73, -2.38), Vec3::Y);
+            }
             ArenaId::StarHunt => {
                 return Transform::from_xyz(0., 7.5, 6.1).looking_at(v(0., 0., 0.8), Vec3::Y);
             }
@@ -607,6 +667,17 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
         }
         ArenaId::ChaseMaze => (pos + v(0., 10.8, 4.8) * span, pos + v(0., 0., -1.2)),
         ArenaId::StarHunt => return super::floor::View::hunt(g.area).camera,
+        ArenaId::IceSlalom => {
+            let zoom = (0.60 / aspect).max(1.);
+            (
+                v(pos.x * 0.72, 4.65 * zoom, pos.z + 6.9 * zoom),
+                v(pos.x * 0.16, 0.6, pos.z - 5.1),
+            )
+        }
+        ArenaId::GoalKeeper => {
+            let zoom = (0.575 / aspect).max(if aspect > 1.1 { 0.8 } else { 1. });
+            (v(0., 6.4 * zoom, 9.6 * zoom), v(0., 0.52, -4.6))
+        }
         ArenaId::BallToss => {
             let look = v(0., 1., -3.5);
             let zoom = (0.64 / aspect).max(1.);
@@ -685,6 +756,13 @@ pub fn draw(
     let aspect = g.area.size.x / g.area.size.y.max(1.);
     let sun = if slot.calm { 0. } else { g.clock };
     let wave_time = if menu { sun } else { s.tick as f32 / 60. };
+    let pos = g.position(0);
+    // Endless practice must never run through the stadium's far wall.
+    let scenery_z = if !menu && s.arena == ArenaId::IceSlalom {
+        pos.z
+    } else {
+        0.
+    };
     if let Some(mut fluid) = fluids.get_mut(&f.lava) {
         let t = if slot.calm { 0. } else { wave_time };
         if fluid.clock.x != t || (fluid.clock.y != 0.) != slot.eco {
@@ -692,6 +770,7 @@ pub fn draw(
         }
     }
     if let Ok(mut plane) = objects.get_mut(f.plane) {
+        plane.translation.z = -38. + scenery_z;
         plane.translation.y = if menu {
             -1.1
         } else if s.arena == ArenaId::LavaRise {
@@ -704,7 +783,6 @@ pub fn draw(
         f.eco = slot.eco;
         *meshes.get_mut(&f.mesh[&Arena]).unwrap() = stadium::stadium(f.eco);
     }
-    let pos = g.position(0);
     if !menu {
         s.write_parts(&mut f.parts);
         if s.arena == ArenaId::ChaseMaze && (f.scene != g.scene || f.maze_walls.is_empty()) {
@@ -717,7 +795,7 @@ pub fn draw(
         || f.view.translation.distance(want.translation) > 4.
         || matches!(
             s.arena,
-            ArenaId::SymbolFloor | ArenaId::StarHunt | ArenaId::BallToss
+            ArenaId::SymbolFloor | ArenaId::StarHunt | ArenaId::BallToss | ArenaId::GoalKeeper
         );
     f.scene = g.scene;
     let (mut tr, mut projection, mut msaa) = cam.into_inner();
@@ -739,7 +817,7 @@ pub fn draw(
         base: Vec3::ZERO,
         q: ID,
     };
-    b.shape(Arena, Vec3::ZERO, ID, Vec3::ONE, 0);
+    b.shape(Arena, Vec3::Z * scenery_z, ID, Vec3::ONE, 0);
     let v = Vec3::new;
     if menu {
         b.shape(Drum, v(0., -0.23, 0.), ID, v(3.6, 0.46, 3.6), 0x372385);
@@ -783,6 +861,7 @@ pub fn draw(
                 accent: slot.look.player_color(),
                 motion,
                 sweep: false,
+                sport: None,
                 throwing: None,
                 win: 0.,
                 mark: None,
@@ -829,6 +908,12 @@ pub fn draw(
         } else if s.arena == ArenaId::BallToss {
             toss::draw(&mut b, &g);
             &[][..]
+        } else if s.arena == ArenaId::IceSlalom {
+            slalom::draw(&mut b, &g, pos);
+            &[][..]
+        } else if s.arena == ArenaId::GoalKeeper {
+            keeper::draw(&mut b, &g);
+            &[][..]
         } else {
             f.parts.as_slice()
         };
@@ -871,6 +956,7 @@ pub fn draw(
             }
         }
         if let Some(ghost) = &g.ghost
+            && s.arena != ArenaId::GoalKeeper
             && let Some(at) = ghost.pose(s.tick as f32 + g.accumulator as f32 * 60.)
         {
             let p = Vec3::from(at);
@@ -902,6 +988,10 @@ pub fn draw(
         let fraction = f.exit_clock.fraction(s.tick, g.accumulator);
         let departure = |r: &rules::Runner| rivals::departure(r, s.tick, fraction, animate_exits);
         for (i, r) in s.runners.iter().enumerate() {
+            if i != 0 && s.arena == ArenaId::GoalKeeper {
+                // Each competitor guards their own net. The HUD shows the leading score.
+                continue;
+            }
             let mut p = g.position(i);
             let (accent, exit) = if i == 0 {
                 (player_color, 0.)
@@ -921,6 +1011,15 @@ pub fn draw(
                 f.motion[i].advance(time, g.velocity(i), clearance);
             }
             let mut motion = f.motion[i];
+            if s.arena == ArenaId::IceSlalom {
+                motion.yaw *= 0.39;
+                motion.bank = (-motion.yaw * 2.5).clamp(-1., 1.);
+                motion.landing = 0.68;
+                motion.drive = 0.52;
+            } else if s.arena == ArenaId::GoalKeeper {
+                motion.yaw = 0.;
+                motion.bank = (g.velocity(i).x * 0.08).clamp(-1., 1.);
+            }
             if r.finished || (i == 0 && !r.alive) {
                 motion = motion.standing();
             }
@@ -958,6 +1057,13 @@ pub fn draw(
                     .filter_map(|j| departure(&s.runners[j]).map(|_| g.position(j).distance(p)))
                     .fold(f32::INFINITY, f32::min);
                 scale *= 0.48 * ((gap - 0.35) / 0.56).clamp(0., 1.);
+            } else if s.arena == ArenaId::IceSlalom && i != 0 {
+                let gap = (0..i)
+                    .filter_map(|j| departure(&s.runners[j]).map(|_| g.position(j).distance(p)))
+                    .fold(f32::INFINITY, f32::min);
+                scale *= 0.61
+                    * ((gap - 0.56) / 0.75).clamp(0., 1.)
+                    * ((pos.z - p.z + 1.) / 1.3).clamp(0., 1.);
             } else if s.arena == ArenaId::BallToss && i != 0 {
                 scale *= 0.52;
             } else if floor.is_some() {
@@ -1041,6 +1147,7 @@ pub fn draw(
                     accent,
                     motion,
                     sweep,
+                    sport: Some(s.arena),
                     throwing: s
                         .toss_state()
                         .filter(|t| i == 0 && (t.can_throw || t.ball.is_some()))
@@ -1206,6 +1313,7 @@ mod tests {
                 accent: YELLOW,
                 motion,
                 sweep: true,
+                sport: None,
                 throwing: None,
                 win: 0.,
                 mark: Some(ID),

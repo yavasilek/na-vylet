@@ -4,6 +4,7 @@ mod challenges;
 mod penta;
 mod reaction;
 mod records;
+mod sports;
 mod tiles;
 use bevy::ui::widget::ImageNode;
 const NAVY: u32 = 0x161136;
@@ -353,14 +354,24 @@ impl Canvas<'_> {
         );
         let cx = if self.wide { full * 0.77 } else { x };
         let start = if self.wide { 45. - g.scroll } else { y + 159. };
+        let latest = count() == Arena::ALL.len();
         self.text(
-            rect(cx - w * 0.24, start, w * 0.52, 48.),
+            rect(cx - w * 0.275, start, w * 0.45, 48.),
             "ТРЕНИРОВКА",
             19.,
             WHITE,
         );
+        if latest {
+            let badge = rect(cx + w * 0.09, start, w * 0.26, 38.);
+            self.panel(badge, MINT, 13.);
+            self.text(badge, "Новые", 18., NAVY);
+            self.hits.push((
+                rect(badge.center().x, start, badge.width(), 56.),
+                Act::NewMaps,
+            ));
+        }
         self.text(
-            rect(cx + w * 0.29, start, w * 0.4, 48.),
+            rect(cx + w * 0.36, start, w * 0.27, 48.),
             format!("{} из {}", p.medals(), count()),
             17.,
             MINT,
@@ -401,7 +412,7 @@ impl Canvas<'_> {
                 WHITE,
             );
             self.hits.push((card, Act::Go(Screen::Select(a))));
-            if matches!(a, Arena::StarHunt | Arena::BallToss) && !p.won(a) {
+            if matches!(a, Arena::IceSlalom | Arena::GoalKeeper) && !p.won(a) {
                 let badge = rect(card.min.x + 42., card.max.y - 19., 66., 23.);
                 self.panel(badge, GOLD, 8.);
                 self.text(badge, "НОВОЕ", 13., NAVY);
@@ -477,6 +488,14 @@ impl Canvas<'_> {
             self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
         }
         let minimal = g.area.size.y < 550.;
+        if let Some(state) = s.slalom_state() {
+            self.slalom(state, ready);
+            return;
+        }
+        if let Some(state) = s.keeper_state() {
+            self.keeper(state, ready);
+            return;
+        }
         if let Some(state) = s.star_state() {
             self.star_hunt(state);
             return;
@@ -1043,6 +1062,16 @@ impl Canvas<'_> {
                         "Попадания  {}/{}   •   Бросков  {}",
                         state.hits, state.total, state.attempts
                     )
+                } else if lost && let Some(state) = s.slalom_state() {
+                    format!(
+                        "Ворота  {}/{}   •   Пропущено  {}",
+                        state.passed, state.total, state.missed
+                    )
+                } else if lost && let Some(state) = s.keeper_state() {
+                    format!(
+                        "Отбито  {}/{}   •   Голы  {}",
+                        state.saves, state.total, state.missed
+                    )
                 } else if lost && s.arena == Arena::SweepFinal {
                     format!(
                         "Продержался  {:.1} с",
@@ -1155,6 +1184,8 @@ impl Canvas<'_> {
                             "Смотри на следующий жест",
                             "Собери звёзды и беги в портал",
                             "Бросай, когда метка в зелёной зоне",
+                            "Веди белую метку между флажками",
+                            "Для каждого мяча выбери сторону",
                         ][s.arena as usize]
                     } else if s.outcome == Outcome::Champion && stage() >= 3 {
                         "Кубок добавлен в профиль"
@@ -1266,7 +1297,6 @@ fn layout(g: &Game) -> (Canvas<'_>, f32) {
     (c, k)
 }
 
-#[cfg(all(debug_assertions, not(target_os = "android")))]
 pub(super) fn home_scroll_limit(g: &Game) -> f32 {
     layout(g).0.scroll
 }
@@ -1371,6 +1401,7 @@ mod tests {
 
     mod challenges;
     mod reaction;
+    mod sports;
     mod tournament;
     mod upgrade;
 

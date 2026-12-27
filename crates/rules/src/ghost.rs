@@ -15,7 +15,7 @@ pub struct Ghost {
     pub ticks: u32,
     pub timer: bool,
     samples: Vec<[i16; 3]>,
-    // A stationary thrower races the previous score, not a duplicate avatar.
+    // Compare throws and saves by score, without obstructing the court or goal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hit_ticks: Vec<u32>,
 }
@@ -68,7 +68,7 @@ impl Recording {
         if tick <= MAX_TICKS && tick.is_multiple_of(STRIDE) {
             self.samples.push(quantize(r));
         }
-        if tick <= MAX_TICKS && r.toss.hits > self.hit_ticks.len() {
+        if tick <= MAX_TICKS && r.toss.hits.max(r.keeper.saves) > self.hit_ticks.len() {
             self.hit_ticks.push(tick);
         }
     }

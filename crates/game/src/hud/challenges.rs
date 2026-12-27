@@ -3,7 +3,7 @@ use super::*;
 const GREEN: u32 = 0x49f6a4;
 
 impl Canvas<'_> {
-    fn score(&mut self, label: &str, done: usize, total: usize, tint: u32) {
+    pub(super) fn score(&mut self, label: &str, done: usize, total: usize, tint: u32) {
         let (x, y) = if self.wide {
             (104., 114.)
         } else {

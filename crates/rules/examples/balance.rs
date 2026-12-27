@@ -1,5 +1,5 @@
 //! Прогоняет управление игрока и всех ботов общей симуляцией, без рендера.
-use rules::{Difficulty, HZ, Input, PLAYER, RoundOutcome, Session};
+use rules::{ArenaId, Difficulty, HZ, Input, PLAYER, RoundOutcome, Session};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy)]
@@ -17,6 +17,36 @@ impl Controller {
         }
     }
     fn input(self, s: &Session) -> Input {
+        if matches!(self, Self::Idle) {
+            return Input::default();
+        }
+        let imperfect = matches!(self, Self::Delayed);
+        if let Some(ski) = s.slalom_state() {
+            let leg = (ski.passed + ski.missed) as u64;
+            let error = if imperfect {
+                ((s.seed * 71 + leg * 47) % 65) as f32 * 0.01 - 0.32
+            } else {
+                0.
+            };
+            return Input {
+                held: true,
+                x: (ski.target + error).clamp(-1., 1.),
+                ..Input::default()
+            };
+        }
+        if let Some(k) = s.keeper_state() {
+            let shot = (k.saves + k.missed) as u64;
+            let lapse = imperfect && (s.seed + shot * 3).is_multiple_of(10);
+            return Input {
+                tap: k.can_move
+                    && k.target.is_some()
+                    && k.choice.is_none()
+                    && !lapse
+                    && (!imperfect || k.eta <= 1.),
+                side: k.target.unwrap_or_default(),
+                ..Input::default()
+            };
+        }
         let mut input = Input {
             held: true,
             forward: 1.,
@@ -58,11 +88,15 @@ fn median(mut values: Vec<u32>) -> String {
     let half = (values[(values.len() - 1) / 2] + values[mid]) as f64 * 0.5;
     format!("{:.2}", half / HZ as f64).replace('.', ",")
 }
-fn main() {
-    println!("# Баланс первой лавы\n");
-    println!(
-        "Команда из корня проекта — `cargo run --locked -p rules --example balance`. На каждый режим взяты начальные значения 0–99. На старте 12 участников. В каждой строке 100 попыток, поэтому число случаев равно проценту.\n"
-    );
+fn simulate(arena: ArenaId) {
+    println!("\n## {}\n", arena.title());
+    let shuffle = arena != ArenaId::LavaRise;
+    let seeds: Vec<_> = (0..)
+        .filter(|&seed| {
+            !shuffle || Session::tournament(Difficulty::Rookie, seed, true).arena == arena
+        })
+        .take(100)
+        .collect();
     println!(
         "| Сложность | Ввод | Пройдено | Медиана до исхода, с | Медиана финиша, с | Места 1–8 | Причины вылета |"
     );
@@ -74,8 +108,9 @@ fn main() {
             let mut finishes = Vec::new();
             let mut positions = [0; 8];
             let mut losses = BTreeMap::new();
-            for seed in 0..100 {
-                let mut s = Session::tournament(difficulty, seed, false);
+            for &seed in &seeds {
+                let mut s = Session::tournament(difficulty, seed, shuffle);
+                assert_eq!(s.arena, arena);
                 while s.outcome == RoundOutcome::Running {
                     s.step(controller.input(&s));
                 }
@@ -108,8 +143,23 @@ fn main() {
             );
         }
     }
+}
+fn main() {
+    println!("# Баланс отборочных раундов");
+    println!(
+        "\nКоманда из корня проекта — `cargo run --locked -p rules --example balance`. Для лавы взяты начальные значения 0–99. Для каждой спортивной арены взяты первые 100 начальных значений от нуля, при которых случайный турнир начинается на этой арене. На старте 12 участников. Каждая строка содержит 100 попыток, поэтому число случаев равно проценту."
+    );
+    simulate(ArenaId::LavaRise);
     println!(
         "\nНа уровне «Новичок» эталонный контроллер удерживает палец. На «Профи» он даёт полный ход и ведёт по оси прохода. В неточном сценарии каждые 8 секунд игрок останавливается на 0–144 тика, длительность зависит от начального значения. На уровне «Новичок» он меняет боковую поправку между крайними положениями каждые 3 секунды. На «Профи» выбирает смещение с запозданием на 3,7 м."
+    );
+    simulate(ArenaId::IceSlalom);
+    println!(
+        "\nЭталон направляется точно в центр следующих ворот. Неточный контроллер смещает цель на величину от −0,32 до +0,32 половины ширины шкалы. Для каждой пары отклонение зависит от номера ворот и начального значения."
+    );
+    simulate(ArenaId::GoalKeeper);
+    println!(
+        "\nЭталон выбирает правильную сторону в первый доступный момент. Неточный контроллер реагирует за секунду до контакта и пропускает один из десяти ударов с начальным сдвигом, зависящим от номера попытки."
     );
     println!(
         "\nВремя игрока фиксируется до ускоренного расчёта остальных участников. Прочерк означает отсутствие наблюдений. Эти данные характеризуют программные контроллеры. Для оценки сложности и удобства управления нужны игровые сеансы с людьми на телефоне."

@@ -76,6 +76,8 @@ pub struct Touch {
 pub struct Controls {
     pub stick: Option<Touch>,
     floor_press: Option<(u32, u8)>,
+    // Keep the last thumb position until physics samples it, even for a very short tap.
+    ski_target: Option<f32>,
     pub press: Option<Touch>,
     pub next: Input,
     pub hint_until: f32,
@@ -110,11 +112,34 @@ impl Controls {
         i
     }
 }
+pub(super) fn ski_span(area: Area) -> f32 {
+    (area.size.x * 0.5 - 50.).clamp(155., 236.)
+}
+fn ski_target(area: Area, x: f32) -> f32 {
+    ((x - area.size.x * 0.5) / ski_span(area)).clamp(-1., 1.)
+}
+fn keeper_side(width: f32, x: f32) -> i8 {
+    let third = (width / 3.).min(150.);
+    let dx = x - width * 0.5;
+    if dx.abs() <= third * 0.5 {
+        0
+    } else if dx < 0. {
+        -1
+    } else {
+        1
+    }
+}
+fn start_only(g: &Game) -> bool {
+    g.screen == Screen::Ready
+        && matches!(
+            g.session.arena,
+            Arena::RopeRun | Arena::BallToss | Arena::GoalKeeper
+        )
+}
 pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: TouchPhase) {
     let local = g.area.local(point);
     let zone = ui.hit(local);
-    let start_only =
-        g.screen == Screen::Ready && matches!(g.session.arena, Arena::RopeRun | Arena::BallToss);
+    let start_only = start_only(g);
     match phase {
         TouchPhase::Started => {
             let t = Touch {
@@ -137,7 +162,7 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         g.input.next.held = true;
                         penta_input(g, 0);
                     }
-                } else if matches!(a, Act::Jump | Act::Preview) {
+                } else if matches!(a, Act::Jump | Act::Preview | Act::Guard(_)) {
                     g.start();
                     if !start_only {
                         g.act(a);
@@ -153,6 +178,7 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         | Arena::ChaseMaze
                         | Arena::SymbolFloor
                         | Arena::StarHunt
+                        | Arena::IceSlalom
                         | Arena::StopGo
                         | Arena::Pentasprint
                 );
@@ -167,6 +193,10 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 if start_only {
                     return;
                 }
+                if arena == Arena::GoalKeeper {
+                    g.act(Act::Guard(keeper_side(g.area.size.x, local.x)));
+                    return;
+                }
                 if arena == Arena::MemoryBridge {
                     bridge_input(g, if local.x < g.area.size.x * 0.5 { -1 } else { 1 });
                     return;
@@ -174,6 +204,10 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 if stick {
                     g.input.stick = Some(t);
                     g.input.next.held = true;
+                }
+                if arena == Arena::IceSlalom {
+                    g.input.ski_target = Some(ski_target(g.area, local.x));
+                    return;
                 }
                 if arena == Arena::StarHunt {
                     g.input.floor_press = g.session.star_state().and_then(|state| {
@@ -206,6 +240,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
         TouchPhase::Moved => {
             if let Some(t) = g.input.stick.as_mut().filter(|t| t.id == id) {
                 t.at = local;
+                if g.session.arena == Arena::IceSlalom {
+                    g.input.ski_target = Some(ski_target(g.area, local.x));
+                }
                 if t.at.distance(t.start) > 62. * 0.12 {
                     g.input.floor_press = None;
                 }
@@ -221,6 +258,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
         TouchPhase::Ended => {
             if let Some(t) = g.input.stick.filter(|t| t.id == id) {
                 g.input.stick = None;
+                if g.session.arena == Arena::IceSlalom {
+                    g.input.ski_target = Some(ski_target(g.area, local.x));
+                }
                 // Only a live hold is movement on the signal track. A
                 // press AND release between ticks must not trip a red light.
                 if g.session.arena == Arena::StopGo {
@@ -417,10 +457,13 @@ pub fn step(
             0
         };
         if keys.any_just_pressed([Space, KeyW, ArrowUp, ArrowDown, KeyS]) || side != 0 {
-            let start_only = g.screen == Screen::Ready
-                && matches!(g.session.arena, Arena::RopeRun | Arena::BallToss);
+            let start_only = start_only(g);
             g.start();
-            if g.session.arena == Arena::MemoryBridge {
+            if g.session.arena == Arena::GoalKeeper {
+                if !start_only {
+                    g.act(Act::Guard(side));
+                }
+            } else if g.session.arena == Arena::MemoryBridge {
                 bridge_input(g, side);
             } else if g.session.arena == Arena::Pentasprint {
                 if keys.just_pressed(Space) || side != 0 {
@@ -443,7 +486,22 @@ pub(super) fn advance(g: &mut Game, dt: f64) {
         g.accumulator += dt;
         while g.accumulator >= 1. / 60. && g.screen == Screen::Run {
             g.accumulator -= 1. / 60.;
-            let input = g.input.take();
+            let mut input = g.input.take();
+            if let Some(s) = g.session.slalom_state() {
+                let keys = g.input.keys;
+                let steering = if keys.x != 0. {
+                    Some((s.aim + keys.x * 0.05).clamp(-1., 1.))
+                } else if g.input.space || keys.y != 0. {
+                    Some(0.)
+                } else {
+                    g.input.ski_target.take()
+                };
+                input = Input {
+                    held: steering.is_some(),
+                    x: steering.unwrap_or_default(),
+                    ..default()
+                };
+            }
             g.tick(input);
         }
     }

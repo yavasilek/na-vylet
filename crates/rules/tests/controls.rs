@@ -96,6 +96,15 @@ impl Driver {
                     ..Input::default()
                 }
             }
+            IceSlalom => axes(g.slalom_state().unwrap().target, 0.),
+            GoalKeeper => {
+                let k = g.keeper_state().unwrap();
+                Input {
+                    tap: k.can_move && k.target.is_some() && k.choice != k.target,
+                    side: k.target.unwrap_or(0),
+                    ..Input::default()
+                }
+            }
             BallToss => Input {
                 tap: g.toss_state().unwrap().on_target,
                 ..Input::default()
@@ -198,7 +207,7 @@ fn play(g: &mut Session) {
 }
 
 #[test]
-fn all_60_training_modes_can_be_completed_by_visible_cues() {
+fn all_72_training_modes_can_be_completed_by_visible_cues() {
     for arena in ARENAS {
         for variant in 0..3 {
             for difficulty in [Pro, Rookie] {
@@ -324,9 +333,16 @@ fn checkpoint_rewind_discards_the_abandoned_ghost_segment() {
 }
 
 #[test]
-fn mazes_tiles_stars_and_toss_are_playable_across_100_seeds() {
+fn six_arenas_are_playable_across_100_seeds() {
     for seed in 0..100 {
-        for arena in [ChaseMaze, SymbolFloor, StarHunt, BallToss] {
+        for arena in [
+            ChaseMaze,
+            SymbolFloor,
+            StarHunt,
+            BallToss,
+            IceSlalom,
+            GoalKeeper,
+        ] {
             for variant in 0..3 {
                 for difficulty in [Pro, Rookie] {
                     let mut g = Session::training(arena, difficulty, seed, variant);
