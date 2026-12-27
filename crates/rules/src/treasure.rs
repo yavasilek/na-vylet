@@ -110,15 +110,27 @@ impl Treasure {
         for r in runners {
             r.y = 7.;
         }
+        // Ready freezes the clock until the first touch. Start the jelly on
+        // the opposite side so even a slow first drag has a clear path.
+        let period = Self::period(ctx);
+        let opposite = if side > 0. {
+            3 * period / 4
+        } else {
+            period / 4
+        };
         Self {
             sites,
-            phase: (mix(ctx.seed, 950) % 360) as u32,
+            phase: opposite - 8 + (mix(ctx.seed, 950) % 17) as u32,
             total: ctx.choose(4, 6),
         }
     }
 
+    fn period(ctx: Context) -> u32 {
+        ctx.choose(294, 230)
+    }
+
     fn jelly(&self, ctx: Context, clock: u32) -> [f32; 3] {
-        let period = ctx.choose(294, 230);
+        let period = Self::period(ctx);
         let t = TAU * (clock.wrapping_add(self.phase) % period) as f32 / period as f32;
         [3.13 * t.sin(), 4.36, 0.]
     }
@@ -334,6 +346,22 @@ mod tests {
             x,
             tap: true,
             ..Input::default()
+        }
+    }
+
+    #[test]
+    fn first_reef_chest_is_clear_before_input_and_during_initial_drag() {
+        for rookie in [true, false] {
+            for seed in 0..256 {
+                let ctx = mode(2, rookie, seed);
+                let mut r = Runner::new(PLAYER, ctx);
+                let game = Treasure::new(ctx, std::slice::from_mut(&mut r));
+                for clock in 0..=36 {
+                    r.treasure.clock = clock;
+                    let s = game.state(ctx, &r);
+                    assert!(s.can_aim && !s.blocked, "{rookie} {seed} {clock}");
+                }
+            }
         }
     }
 

@@ -251,7 +251,7 @@ fn play(g: &mut Session) {
 }
 
 #[test]
-fn all_96_training_modes_can_be_completed_by_visible_cues() {
+fn every_training_mode_can_be_completed_by_visible_cues() {
     for arena in ARENAS {
         for variant in 0..3 {
             for difficulty in [Pro, Rookie] {

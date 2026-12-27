@@ -40,6 +40,18 @@ impl Canvas<'_> {
             _ if !s.can_aim => ("Магнит в пути", "Ищем сундук", MINT),
             _ if s.blocked => ("Подожди", "Медуза на пути", RETRY),
             _ if s.on_target && s.holding => ("Отпусти!", "Цель на линии", GOOD),
+            _ if self.g.screen == Screen::Ready && s.jelly.is_some() => (
+                "Веди лодку",
+                if self.wide {
+                    "Мимо медузы"
+                } else {
+                    "Отпусти, когда путь свободен"
+                },
+                GOLD,
+            ),
+            _ if self.g.screen == Screen::Ready && s.drift != 0. && !self.wide => {
+                ("Веди лодку пальцем", "Совмести пунктир с сундуком", GOLD)
+            }
             _ if s.drift != 0. && self.wide => ("Есть течение", "Следи за линией", GOLD),
             _ if s.drift != 0. => ("Учти течение", "Веди пунктир к сундуку", GOLD),
             _ if self.wide => ("Веди лодку", "Отпусти над целью", GOLD),
