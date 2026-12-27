@@ -29,6 +29,8 @@ enum Course {
     Circuit(circuit::Circuit),
     Treasure(treasure::Treasure),
     Pairs(pairs::Pairs),
+    Fire(fire::Fire),
+    Penguin(penguin::Penguin),
 }
 
 #[derive(Clone, Debug)]
@@ -128,6 +130,8 @@ impl Session {
             ArenaId::PowerGrid => 801 + 2 * variant as u64,
             ArenaId::SeaTreasure => 900 + 2 * variant as u64,
             ArenaId::FindPairs => 901 + 2 * variant as u64,
+            ArenaId::FireCrew => 1000 + 2 * variant as u64,
+            ArenaId::IcePenguin => 1001 + 2 * variant as u64,
             _ => 78 + arena as u64 + 8 * variant as u64,
         };
         let round_seed = mix(seed, stream);
@@ -208,6 +212,14 @@ impl Session {
             ),
             ArenaId::FindPairs => (
                 Course::Pairs(pairs::Pairs::new(ctx, &mut runners)),
+                ctx.choose(65, 55),
+            ),
+            ArenaId::FireCrew => (
+                Course::Fire(fire::Fire::new(ctx, &mut runners)),
+                ctx.choose(55, 45),
+            ),
+            ArenaId::IcePenguin => (
+                Course::Penguin(penguin::Penguin::new(ctx, &mut runners)),
                 ctx.choose(65, 55),
             ),
             ArenaId::PowerGrid => (
@@ -452,6 +464,16 @@ impl Session {
                     track.step(ctx, r, input);
                 }
             }
+            Course::Penguin(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+            Course::Fire(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
             Course::Pairs(track) => {
                 for r in self.runners.iter_mut().filter(|r| r.active()) {
                     track.step(ctx, r, input);
@@ -624,6 +646,18 @@ impl Session {
         };
         Some(t.state(self.ctx(), &self.runners[0]))
     }
+    pub fn fire_state(&self) -> Option<FireState> {
+        let Course::Fire(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
+    pub fn penguin_state(&self) -> Option<PenguinState> {
+        let Course::Penguin(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
     pub fn pairs_state(&self) -> Option<PairsState> {
         let Course::Pairs(t) = &self.course else {
             return None;
@@ -710,6 +744,8 @@ impl Session {
             Course::Circuit(t) => t.hint(ctx, r),
             Course::Treasure(t) => t.hint(ctx, r),
             Course::Pairs(t) => t.hint(ctx, r),
+            Course::Fire(t) => t.hint(ctx, r),
+            Course::Penguin(t) => t.hint(ctx, r),
         }
     }
     pub fn parts(&self) -> Vec<Part> {
@@ -740,6 +776,8 @@ impl Session {
             Course::Circuit(t) => t.parts(ctx, r, parts),
             Course::Treasure(t) => t.parts(ctx, r, parts),
             Course::Pairs(t) => t.parts(ctx, r, parts),
+            Course::Fire(t) => t.parts(ctx, r, parts),
+            Course::Penguin(t) => t.parts(ctx, r, parts),
         }
     }
 }

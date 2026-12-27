@@ -6,6 +6,7 @@ mod coast;
 mod penta;
 mod reaction;
 mod records;
+mod rescue;
 mod space;
 mod sports;
 mod tiles;
@@ -415,7 +416,7 @@ impl Canvas<'_> {
                 WHITE,
             );
             self.hits.push((card, Act::Go(Screen::Select(a))));
-            if matches!(a, Arena::SeaTreasure | Arena::FindPairs) && !p.won(a) {
+            if matches!(a, Arena::FireCrew | Arena::IcePenguin) && !p.won(a) {
                 let badge = rect(card.min.x + 42., card.max.y - 19., 66., 23.);
                 self.panel(badge, GOLD, 8.);
                 self.text(badge, "НОВОЕ", 13., NAVY);
@@ -491,6 +492,14 @@ impl Canvas<'_> {
             self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
         }
         let minimal = g.area.size.y < 550.;
+        if let Some(state) = s.fire_state() {
+            self.fire(state, ready);
+            return;
+        }
+        if let Some(state) = s.penguin_state() {
+            self.penguin(state, ready);
+            return;
+        }
         if let Some(state) = s.treasure_state() {
             self.treasure(state);
             return;
@@ -677,7 +686,12 @@ impl Canvas<'_> {
             && matches!(s.outcome, Outcome::Completed | Outcome::Qualified)
             && matches!(
                 s.arena,
-                Arena::MoonLanding | Arena::PowerGrid | Arena::SeaTreasure | Arena::FindPairs
+                Arena::MoonLanding
+                    | Arena::PowerGrid
+                    | Arena::SeaTreasure
+                    | Arena::FindPairs
+                    | Arena::FireCrew
+                    | Arena::IcePenguin
             )
         {
             let banner = rect(x, 64., 308., 62.);
@@ -688,6 +702,8 @@ impl Canvas<'_> {
                     Arena::PowerGrid => "Лампа горит!",
                     Arena::SeaTreasure => "Все сундуки на борту!",
                     Arena::FindPairs => "Все пары найдены!",
+                    Arena::FireCrew => "Огонь потушен!",
+                    Arena::IcePenguin => "Пингвин дома!",
                     _ => "Мягкая посадка!",
                 },
                 26.,
@@ -1149,6 +1165,16 @@ impl Canvas<'_> {
                         "Сундуки  {}/{}   •   Промахи  {}",
                         state.collected, state.total, state.missed
                     )
+                } else if lost && let Some(state) = s.fire_state() {
+                    format!(
+                        "Потушено  {}/{}   •   Волна  {}/{}",
+                        state.extinguished, state.total, state.wave, state.waves
+                    )
+                } else if lost && let Some(state) = s.penguin_state() {
+                    format!(
+                        "Рыбки  {}/{}   •   Ходы  {}",
+                        state.collected, state.total, state.moves
+                    )
                 } else if lost && let Some(state) = s.pairs_state() {
                     format!(
                         "Пары  {}/{}   •   Попытки  {}",
@@ -1496,6 +1522,7 @@ mod tests {
     mod challenges;
     mod coast;
     mod reaction;
+    mod rescue;
     mod space;
     mod sports;
     mod tournament;

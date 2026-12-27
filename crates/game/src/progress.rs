@@ -45,7 +45,7 @@ pub enum SoundMode {
 }
 
 // Both profile schemas use ArenaId as an array index. New arenas go at the end.
-const PREVIOUS_ARENA_COUNTS: &[usize] = &[8, 10, 12, 14, 16];
+const PREVIOUS_ARENA_COUNTS: &[usize] = &[8, 10, 12, 14, 16, 18];
 const ARENA_COUNT: usize = ArenaId::ALL.len();
 
 fn known_counts(len: usize) -> bool {
@@ -779,6 +779,82 @@ mod tests {
         }
     }
     #[test]
+    fn eighteen_arena_upgrade_keeps_treasure_and_pairs_ghosts_in_both_schemas() {
+        for schema in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("profiles.json");
+            let old = serde_json::json!({
+                "schema":schema,"active":1,"serial":501,
+                "slots":[
+                    {"level":"rookie","defeats":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,255],
+                     "best":{"sea_treasure/start/normal":6,"find_pairs/start/help":860},
+                     "ghosts":{"sea_treasure/start/normal/2":{
+                         "version":1,"arena":"sea_treasure","difficulty":"rookie",
+                         "seed":26,"variant":2,"assistance":false,"ticks":6,"timer":false,
+                         "samples":[[0,0,0],[4,1,18],[9,0,32]],"hit_ticks":[3,6]
+                     }}},
+                    {"level":"pro","defeats":[18,17,16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1],
+                     "last_result":500,"last_cup":471,"cups":12,"left":true,
+                     "look":{"visor":true,"color_index":3},
+                     "best":{"lava_rise/pro/normal":1751,"memory_bridge/pro/normal":1234,
+                             "tower_stack/pro/normal":692,"balloon_pop/pro/help":677,
+                             "moon_landing/pro/normal":711,"power_grid/pro/help":825,
+                             "sea_treasure/pro/normal":874,"find_pairs/pro/help":9},
+                     "ghosts":{"find_pairs/pro/help/1":{
+                         "version":1,"arena":"find_pairs","difficulty":"pro",
+                         "seed":51,"variant":1,"assistance":true,"ticks":9,"timer":true,
+                         "samples":[[0,0,0],[0,0,0],[0,0,0],[0,0,0]],"hit_ticks":[2,5,9]
+                     }}}
+                ]
+            });
+            let bytes = serde_json::to_vec(&old).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let mut store = Store::load(dir.path().to_owned(), 2);
+            assert!(store.warning.is_none());
+            assert_eq!(
+                (store.data.schema, store.data.active, store.data.serial),
+                (2, 1, 501)
+            );
+            let [one, two] = &store.data.slots;
+            check_counts(
+                one,
+                &[
+                    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 255,
+                ],
+            );
+            check_counts(
+                two,
+                &[
+                    18, 17, 16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1,
+                ],
+            );
+            assert_eq!((two.last_result, two.last_cup, two.cups), (500, 471, 12));
+            assert_eq!((two.medals(), two.look.color_index), (8, 3));
+            assert!(two.left && two.look.visor && two.unlocked().visor);
+            assert_eq!(
+                one.best_ticks(ArenaId::SeaTreasure, one.level, false),
+                Some(6)
+            );
+            assert_eq!(two.best_ticks(ArenaId::FindPairs, two.level, true), Some(9));
+            assert_eq!(one.ghosts["sea_treasure/start/normal/2"].hits_at(4), 1);
+            assert_eq!(two.ghosts["find_pairs/pro/help/1"].hits_at(9), 3);
+            for arena in [ArenaId::FireCrew, ArenaId::IcePenguin] {
+                assert!(!one.won(arena) && !two.won(arena));
+            }
+            assert!(store.save());
+            assert_eq!(fs::read(dir.path().join("profiles.bak")).unwrap(), bytes);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for i in 0..2 {
+                for key in ["best", "ghosts"] {
+                    assert_eq!(saved["slots"][i][key], old["slots"][i][key]);
+                }
+                assert_eq!(saved["slots"][i]["defeats"].as_array().unwrap().len(), 20);
+            }
+            assert_eq!(Store::load(dir.path().to_owned(), 2).data, store.data);
+        }
+    }
+    #[test]
     fn new_arenas_extend_the_saved_order_and_keep_the_visor() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::load(dir.path().to_owned(), 2);
@@ -802,6 +878,8 @@ mod tests {
             "power_grid",
             "sea_treasure",
             "find_pairs",
+            "fire_crew",
+            "ice_penguin",
         ];
         assert_eq!(ARENA_COUNT, ids.len());
         for (i, arena) in ArenaId::ALL.into_iter().enumerate() {
@@ -812,21 +890,7 @@ mod tests {
             }
         }
         slot.look.visor = true;
-        for (i, arena) in [
-            ArenaId::StarHunt,
-            ArenaId::BallToss,
-            ArenaId::IceSlalom,
-            ArenaId::GoalKeeper,
-            ArenaId::TowerStack,
-            ArenaId::BalloonPop,
-            ArenaId::MoonLanding,
-            ArenaId::PowerGrid,
-            ArenaId::SeaTreasure,
-            ArenaId::FindPairs,
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        for (i, arena) in ArenaId::ALL.into_iter().skip(8).enumerate() {
             let mut round = Session::training(arena, slot.level, 42, 0);
             round.outcome = RoundOutcome::Lost(rules::LossReason::Timeout);
             let id = 1 + i as u64 * 2;
@@ -838,19 +902,15 @@ mod tests {
             slot.record(&round, id + 1, 0, true);
             assert_eq!(slot.defeats[arena as usize], 0);
             assert_eq!(slot.best_ticks(arena, slot.level, false), Some(round.tick));
+            let key = format!("{}/start/normal/0", arena.id());
+            assert_eq!(slot.ghosts[&key].arena, arena);
             assert_eq!(slot.medals(), 9 + i);
             assert!(slot.unlocked().visor && slot.look.visor);
         }
-        slot.defeats[ArenaId::BallToss as usize] = 2;
-        slot.defeats[ArenaId::IceSlalom as usize] = 3;
-        slot.defeats[ArenaId::GoalKeeper as usize] = 4;
-        slot.defeats[ArenaId::TowerStack as usize] = 5;
-        slot.defeats[ArenaId::BalloonPop as usize] = 6;
-        slot.defeats[ArenaId::MoonLanding as usize] = 7;
-        slot.defeats[ArenaId::PowerGrid as usize] = 8;
-        slot.defeats[ArenaId::SeaTreasure as usize] = 9;
-        slot.defeats[ArenaId::FindPairs as usize] = 10;
-        store.data.serial = 20;
+        for (i, arena) in ArenaId::ALL.into_iter().skip(8).enumerate() {
+            slot.defeats[arena as usize] = (i + 1) as u8;
+        }
+        store.data.serial = slot.last_result;
         assert!(store.save());
         let loaded = Store::load(dir.path().to_owned(), 2);
         assert_eq!(loaded.data, store.data);
@@ -863,7 +923,7 @@ mod tests {
         let path = dir.path().join("profiles.json");
         let mut store = Store::load(dir.path().to_owned(), 2);
         assert!(store.save());
-        for len in [9, 11, 13, 15, 17, ARENA_COUNT + 1] {
+        for len in [9, 11, 13, 15, 17, 19, ARENA_COUNT + 1] {
             let mut file = serde_json::to_value(&store.data).unwrap();
             file["slots"][1]["defeats"] = serde_json::json!(vec![1; len]);
             let bytes = serde_json::to_vec(&file).unwrap();

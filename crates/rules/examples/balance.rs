@@ -21,6 +21,30 @@ impl Controller {
             return Input::default();
         }
         let imperfect = matches!(self, Self::Delayed);
+        if let Some(f) = s.fire_state() {
+            let pause = imperfect && s.tick % 80 < 34;
+            return Input {
+                tile: f.target,
+                held: !pause,
+                ..Input::default()
+            };
+        }
+        if let Some(p) = s.penguin_state() {
+            if !p.ready || !s.tick.is_multiple_of(if imperfect { 77 } else { 17 }) {
+                return Input::default();
+            }
+            let mut tile = p.next_slide();
+            if imperfect
+                && (s.seed + p.moves as u64).is_multiple_of(6)
+                && let Some(other) = (0..4).find(|&dir| Some(dir) != tile && p.can_slide(dir))
+            {
+                tile = Some(other);
+            }
+            return Input {
+                tile,
+                ..Input::default()
+            };
+        }
         if let Some(t) = s.treasure_state() {
             let miss = imperfect && (s.seed + (t.collected + t.missed) as u64).is_multiple_of(5);
             let x = if miss { -t.target.signum() } else { t.target };
@@ -264,6 +288,14 @@ fn main() {
     simulate(ArenaId::FindPairs);
     println!(
         "\nКонтроллеры запоминают только открытые картинки. Эталон выбирает карту каждые 18 тиков. Неточный контроллер выбирает каждые 39 тиков и забывает предыдущие картинки раз в четыре попытки."
+    );
+    simulate(ArenaId::FireCrew);
+    println!(
+        "\nЭталон удерживает струю на горящем окне и сразу переносит её на следующее. Неточный контроллер отпускает палец на 34 тика из каждых 80."
+    );
+    simulate(ArenaId::IcePenguin);
+    println!(
+        "\nЭталон ищет маршрут по расположению льда, рыбок и домика каждые 17 тиков. Неточный контроллер решает раз в 77 тиков и на каждом шестом ходу по возможности выбирает другую сторону."
     );
     println!(
         "\nВремя игрока фиксируется до ускоренного расчёта остальных участников. Прочерк означает отсутствие наблюдений. Эти данные характеризуют программные контроллеры. Для оценки сложности и удобства управления нужны игровые сеансы с людьми на телефоне."

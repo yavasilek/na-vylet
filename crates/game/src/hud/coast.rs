@@ -4,7 +4,7 @@ const GOOD: u32 = 0x49f6a4;
 const RETRY: u32 = 0xffacc3;
 
 impl Canvas<'_> {
-    fn prompt(&mut self, main: &str, detail: &str, color: u32, progress: Option<f32>) {
+    pub(super) fn prompt(&mut self, main: &str, detail: &str, color: u32, progress: Option<f32>) {
         let (x, y, w, h) = if self.wide {
             (self.g.area.size.x - 101., self.h * 0.5 + 36., 184., 148.)
         } else {

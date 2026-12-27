@@ -1,7 +1,7 @@
 use super::*;
 
 const MEDAL_EDGE: u32 = 0xd67900;
-const PER_PAGE: usize = 9;
+const PER_PAGE: usize = 10;
 
 fn record_range(page: usize, total: usize) -> std::ops::Range<usize> {
     let start = (page * PER_PAGE).min(total);
@@ -198,9 +198,17 @@ impl Canvas<'_> {
         } else {
             68.
         };
+        let capacity = total.min(PER_PAGE);
         let height = self
             .h
-            .min((356. + pager_height + 56. * total.min(PER_PAGE) as f32).max(760.));
+            .min((356. + pager_height + 56. * capacity as f32).max(760.));
+        // Reclaim up to 30 units from the margins on short phones. At 410×744
+        // each row retains a 35-unit pitch and all actions keep their height.
+        let compact = if wide {
+            0.
+        } else {
+            ((356. + pager_height + 35. * capacity as f32 - height) / 30.).clamp(0., 1.)
+        };
         let extra = (height - 760.).max(0.) / 2.;
         let top = top - extra;
         let bottom = bottom + extra;
@@ -230,21 +238,26 @@ impl Canvas<'_> {
                 rect(x + offset, top + 76., column, 104.),
             )
         } else {
-            self.text(rect(x, top - 9., w, 42.), "Мои рекорды", 33., WHITE);
+            let header = top - 9. * compact;
+            let filters = top - 12. * compact;
+            self.text(rect(x, header - 9., w, 42.), "Мои рекорды", 33., WHITE);
             self.text(
-                rect(x - 70., top + 28., w - 140., 28.),
+                rect(x - 70., header + 28., w - 140., 28.),
                 player,
                 self.record_font(18.),
                 MINT,
             );
-            self.trophy(x + 76., top + 29., 0.66, GOLD);
+            self.trophy(x + 76., header + 29., 0.66, GOLD);
             self.text(
-                rect(x + 140., top + 28., 101., 28.),
+                rect(x + 140., header + 28., 101., 28.),
                 cups,
                 self.record_font(17.),
                 WHITE,
             );
-            (rect(x, top + 79., w, 56.), rect(x, top + 141., w, 56.))
+            (
+                rect(x, filters + 79., w, 56.),
+                rect(x, filters + 141., w, 56.),
+            )
         };
         self.record_filter(
             levels,
@@ -263,20 +276,21 @@ impl Canvas<'_> {
             .map(|&arena| slot.best_ticks(arena, level, help))
             .collect();
         let completed = scores.iter().flatten().count();
-        let capacity = total.min(PER_PAGE);
         let rows = if wide { capacity.div_ceil(2) } else { capacity };
-        let footer = pager_height + if wide { 84. } else { 42. };
-        let table_top = top + if wide { 172. } else { 210. };
+        let footer = pager_height + if wide { 84. } else { 42. - 10. * compact };
+        let table_top = top + if wide { 172. } else { 210. - 20. * compact };
         let row_space = bottom - footer - table_top;
         let pitch = (row_space / rows as f32).min(56. * k);
         // The ribbons are taller than the disc. Keep both inside the row.
         let medal_scale = k.min((pitch - 3. * k) / 32.);
         let start = table_top + (row_space - pitch * rows as f32) * 0.5;
+        let heading_y = start - 21. + 4. * compact;
+        let heading_height = 30. - 4. * compact;
         self.text(
             if wide {
                 rect(x, start - 22., width, 40.)
             } else {
-                rect(x - 57., start - 21., w - 114., 30.)
+                rect(x - 57., heading_y, w - 114., heading_height)
             },
             format!("Пройдено {completed} из {}", scores.len()),
             self.record_font(18. * k),
@@ -284,7 +298,7 @@ impl Canvas<'_> {
         );
         if !wide {
             self.text(
-                rect(x + w * 0.5 - 57., start - 21., 110., 30.),
+                rect(x + w * 0.5 - 57., heading_y, 110., heading_height),
                 "Рекорд",
                 self.record_font(17.),
                 SOFT,
@@ -333,7 +347,7 @@ impl Canvas<'_> {
             let pager = if wide {
                 rect(x, bottom - 140., width, 104.)
             } else {
-                rect(x, bottom - 70., width, 56.)
+                rect(x, bottom - 70. + 4. * compact, width, 56.)
             };
             self.record_pages(pager, page, total, k);
         }
@@ -410,6 +424,14 @@ mod tests {
             .edit()
             .best
             .insert("find_pairs/start/normal".into(), 1200);
+        game.store
+            .edit()
+            .best
+            .insert("fire_crew/pro/normal".into(), 1500);
+        game.store
+            .edit()
+            .best
+            .insert("ice_penguin/start/help".into(), 1800);
         let before = game.store.data.clone();
         for level in [Level::Rookie, Level::Pro] {
             for help in [false, true] {
@@ -427,14 +449,25 @@ mod tests {
                     let passed = level == Level::Pro && help;
                     let pairs =
                         level == Level::Rookie && !help && count() > Arena::FindPairs as usize;
+                    let fire = level == Level::Pro && !help && count() > Arena::FireCrew as usize;
+                    let ice =
+                        level == Level::Rookie && help && count() > Arena::IcePenguin as usize;
                     assert_eq!(has("36,62 с"), passed && page == 0);
                     assert_eq!(
                         has("20,00 с"),
                         pairs && visible.contains(&(Arena::FindPairs as usize))
                     );
+                    assert_eq!(
+                        has("25,00 с"),
+                        fire && visible.contains(&(Arena::FireCrew as usize))
+                    );
+                    assert_eq!(
+                        has("30,00 с"),
+                        ice && visible.contains(&(Arena::IcePenguin as usize))
+                    );
                     assert!(has(&format!(
                         "Пройдено {} из {}",
-                        usize::from(passed || pairs),
+                        usize::from(passed || pairs || fire || ice),
                         count()
                     )));
                     for (i, arena) in Arena::ALL.into_iter().enumerate() {
@@ -448,6 +481,9 @@ mod tests {
 
     #[test]
     fn pages_cover_every_arena_exactly_once_including_short_final_pages() {
+        assert_eq!(record_range(0, 20), 0..10);
+        assert_eq!(record_range(1, 20), 10..20);
+        assert_eq!(record_range(2, 21), 20..21);
         for total in 1_usize..=60 {
             let pages = total.div_ceil(PER_PAGE);
             let indices: Vec<_> = (0..pages)
@@ -514,17 +550,20 @@ mod tests {
             );
         }
         if stage() >= 5 {
-            assert_eq!(count(), 18);
+            assert_eq!(count(), Arena::ALL.len());
         }
         for size in [
             Vec2::new(410., 744.),
             Vec2::new(410., 760.),
+            Vec2::new(410., 773.),
+            Vec2::new(410., 774.),
             Vec2::new(410., 803.),
             Vec2::new(410., 804.),
             Vec2::new(410., 867.),
             Vec2::new(410., 868.),
             Vec2::new(410., 911.),
             Vec2::new(410., 928.),
+            Vec2::new(410., 984.),
             Vec2::new(410., 1028.),
             Vec2::new(410., 1140.),
             Vec2::new(410., 1210.),
@@ -537,6 +576,7 @@ mod tests {
             Vec2::new(1210., 416.),
         ] {
             game.area.size = size;
+            let mut previous_page: Option<Vec<(Rect, Rect)>> = None;
             for page in 0..count().div_ceil(PER_PAGE) {
                 game.page = page;
                 let visible = record_range(page, count());
@@ -582,12 +622,12 @@ mod tests {
                     label("Рекорд");
                 }
                 label("Назад");
-                if count() == 18 {
+                if count() == 20 {
                     label(&format!("Страница {} из 2", page + 1));
                     label(if page == 0 {
-                        "Арены 10–18  ›"
+                        "Арены 11–20  ›"
                     } else {
-                        "‹  Арены 1–9"
+                        "‹  Арены 1–10"
                     });
                     label("Награды профиля  3 из 4");
                 }
@@ -600,16 +640,19 @@ mod tests {
                     .iter()
                     .filter(|layer| matches!(layer.paint, Paint::Block(PINK, ..)));
                 let mut occupied = Vec::<Rect>::new();
-                let column_rows = visible.len().div_ceil(2);
+                let mut positions = Vec::new();
+                let column_rows = count().min(PER_PAGE).div_ceil(2);
+                let split = canvas.wide && visible.len() > column_rows;
                 for (local, i) in visible.enumerate() {
                     let arena = Arena::ALL[i];
                     let name = label(arena.title());
                     let time = label(&format!("{},00 с", 20 + i));
+                    positions.push((name, time));
                     let medal = medals.next().unwrap();
                     assert!(medal.max.x < name.min.x && name.max.x < time.min.x);
                     assert!((name.center().y - time.center().y).abs() < 0.1);
                     assert!(medal.min.y < name.center().y && name.center().y < medal.max.y);
-                    if canvas.wide && count() == 18 {
+                    if split {
                         let first_column = local < column_rows;
                         assert_eq!(name.center().x < canvas.center, first_column);
                         if !first_column {
@@ -622,7 +665,7 @@ mod tests {
                         let previous = label(Arena::ALL[i - 1].title());
                         let spacing = name.center().y - previous.center().y;
                         assert!(spacing >= 35., "{size:?} {spacing}");
-                        if size.y >= 928. {
+                        if size.y >= 984. {
                             assert!((spacing - 56.).abs() < 0.1);
                         }
                     }
@@ -653,6 +696,15 @@ mod tests {
                         occupied.push(r);
                     }
                 }
+                if let Some(previous) = &previous_page
+                    && previous.len() == positions.len()
+                {
+                    assert_eq!(
+                        previous, &positions,
+                        "rows moved on page {page} at {size:?}"
+                    );
+                }
+                previous_page = Some(positions);
                 assert!(medals.next().is_none());
                 assert!(ribbons.next().is_none());
                 assert!(canvas.hits.iter().all(|(r, _)| r.height() * scale >= 56.));
@@ -669,11 +721,25 @@ mod tests {
 
         // Check the final font size after both the device and dialog scales.
         game.area.scale = 0.75;
-        for size in [Vec2::new(410., 744.), Vec2::new(796., 416.)] {
+        for size in [
+            Vec2::new(410., 744.),
+            Vec2::new(410., 760.),
+            Vec2::new(790., 680.),
+            Vec2::new(796., 416.),
+            Vec2::new(1210., 416.),
+        ] {
             game.area.size = size;
             for page in 0..count().div_ceil(PER_PAGE) {
                 game.page = page;
                 let (canvas, scale) = layout(&game);
+                for layer in &canvas.layers {
+                    if let Paint::Label(text, _, font, _) = &layer.paint {
+                        assert!(
+                            (font * scale * game.area.scale).round() >= 15.,
+                            "{size:?} {text}"
+                        );
+                    }
+                }
                 for i in record_range(page, count()) {
                     let arena = Arena::ALL[i];
                     let time = format!("{},00 с", 20 + i);

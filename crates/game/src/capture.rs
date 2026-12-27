@@ -174,6 +174,12 @@ fn record(
         "pairs-diamond",
         "pairs-help",
         "records-more",
+        "fire",
+        "fire-double",
+        "fire-line",
+        "penguin",
+        "penguin-strait",
+        "penguin-help",
     ];
     let end = if run.thumbs {
         Arena::ALL.len() as u32
@@ -269,6 +275,17 @@ fn record(
     if run.thumbs {
         if frame == 0 {
             g.session = Session::training(Arena::ALL[n as usize], Level::Rookie, 27, 0);
+            if g.session.arena == Arena::FireCrew {
+                g.session = Session::training(Arena::FireCrew, Level::Rookie, 27, 2);
+                let tile = g.session.fire_state().unwrap().target;
+                for _ in 0..12 {
+                    g.session.step(Input {
+                        tile,
+                        held: true,
+                        ..default()
+                    });
+                }
+            }
             if g.session.arena == Arena::SeaTreasure {
                 let x = g.session.treasure_state().unwrap().target;
                 g.session.step(Input {
@@ -733,10 +750,49 @@ fn record(
                 g.go(Screen::Records(Level::Rookie, false));
                 g.act(Act::Page(1));
             }
+            65..=67 => {
+                g.session = Session::training(
+                    Arena::FireCrew,
+                    if n == 65 { Level::Rookie } else { Level::Pro },
+                    27,
+                    (n - 65) as u8,
+                );
+                g.session.set_assistance(n == 67);
+                g.ready();
+                if n != 65 {
+                    g.start();
+                    let tile = g.session.fire_state().unwrap().target;
+                    for _ in 0..16 {
+                        g.session.step(Input {
+                            held: true,
+                            tile,
+                            ..default()
+                        });
+                    }
+                }
+            }
+            68..=70 => {
+                g.session = Session::training(
+                    Arena::IcePenguin,
+                    if n == 68 { Level::Rookie } else { Level::Pro },
+                    27,
+                    (n - 68) as u8,
+                );
+                g.session.set_assistance(n == 70);
+                g.ready();
+                if n == 69 {
+                    g.start();
+                    let tile = g.session.penguin_state().unwrap().next_slide();
+                    g.session.step(Input { tile, ..default() });
+                    for _ in 0..6 {
+                        g.session.step(default());
+                    }
+                }
+            }
             _ => {}
         }
     }
-    if (24..=64).contains(&n) {
+    if (24..=70).contains(&n) {
         // Cancel this frame's dt before the input system advances the clock.
         g.accumulator = -time.delta_secs_f64();
     }

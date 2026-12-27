@@ -86,11 +86,13 @@ pub enum ArenaId {
     PowerGrid,
     SeaTreasure,
     FindPairs,
+    FireCrew,
+    IcePenguin,
 }
 
-pub const ARENAS: [ArenaId; 18] = ArenaId::ALL;
+pub const ARENAS: [ArenaId; 20] = ArenaId::ALL;
 impl ArenaId {
-    pub const ALL: [Self; 18] = [
+    pub const ALL: [Self; 20] = [
         Self::LavaRise,
         Self::MemoryBridge,
         Self::SweepFinal,
@@ -109,6 +111,8 @@ impl ArenaId {
         Self::PowerGrid,
         Self::SeaTreasure,
         Self::FindPairs,
+        Self::FireCrew,
+        Self::IcePenguin,
     ];
     pub fn title(self) -> &'static str {
         [
@@ -130,6 +134,8 @@ impl ArenaId {
             "Энергоцепь",
             "Морской клад",
             "Найди пару",
+            "Пожарная команда",
+            "Пингвин на льду",
         ][self as usize]
     }
     pub fn id(self) -> &'static str {
@@ -152,6 +158,8 @@ impl ArenaId {
             "power_grid",
             "sea_treasure",
             "find_pairs",
+            "fire_crew",
+            "ice_penguin",
         ][self as usize]
     }
     pub fn variants(self) -> [&'static str; 3] {
@@ -174,6 +182,8 @@ impl ArenaId {
             ["Змейка", "Спираль", "Петля"],
             ["Лагуна", "Течение", "Риф"],
             ["Квадрат", "Ромб", "Рамка"],
+            ["По одному", "Два окна", "Три в ряд"],
+            ["Бухта", "Пролив", "Острова"],
         ][self as usize]
     }
 }
@@ -188,6 +198,7 @@ pub struct Input {
     pub side: i8,
     pub preview: bool,
     /// Floor, card or circuit tile (row-major), balloon, star, or 8 for the star portal.
+    /// Also a window (row-major) or penguin direction (clockwise from up).
     pub tile: Option<u8>,
 }
 /// Box in world coordinates. Disc is a vertical cylinder, yaw is a Y rotation
@@ -236,8 +247,12 @@ mod jump;
 mod keeper;
 pub use jump::RopeState;
 pub use keeper::KeeperState;
+mod fire;
 mod lava;
 mod maze;
+pub use fire::FireState;
+mod penguin;
+pub use penguin::PenguinState;
 mod pairs;
 pub use pairs::PairsState;
 mod treasure;
@@ -300,6 +315,8 @@ pub struct Runner {
     lander: lander::Motion,
     circuit: circuit::Motion,
     pairs: pairs::Motion,
+    fire: fire::Motion,
+    penguin: penguin::Motion,
     treasure: treasure::Motion,
 }
 impl Runner {
@@ -315,6 +332,8 @@ impl Runner {
             .max(self.circuit.best)
             .max(self.treasure.collected)
             .max(self.pairs.found)
+            .max(self.fire.extinguished)
+            .max(self.penguin.collected)
     }
     fn new(id: u8, ctx: Context) -> Self {
         Self {

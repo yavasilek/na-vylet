@@ -191,6 +191,8 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         | Arena::PowerGrid
                         | Arena::SeaTreasure
                         | Arena::FindPairs
+                        | Arena::FireCrew
+                        | Arena::IcePenguin
                         | Arena::StopGo
                         | Arena::Pentasprint
                 );
@@ -199,6 +201,17 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     return;
                 }
                 if g.input.stick.is_some() && stick {
+                    return;
+                }
+                if arena == Arena::IcePenguin {
+                    // Wait for the direction before starting the clock.
+                    g.input.stick = Some(t);
+                    return;
+                }
+                if arena == Arena::FireCrew {
+                    g.input.stick = Some(t);
+                    g.input.cursor = None;
+                    aim_hose(g, local);
                     return;
                 }
                 if let Some(board) = g.session.pairs_state() {
@@ -295,6 +308,17 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     g.input.floor_press = None;
                 }
             }
+            if let Some(t) = g.input.stick.filter(|t| t.id == id) {
+                if g.session.arena == Arena::FireCrew {
+                    aim_hose(g, local);
+                } else if g.session.arena == Arena::IcePenguin
+                    && !t.moved
+                    && local.distance(t.start) >= 19.
+                {
+                    g.input.stick = Some(Touch { moved: true, ..t });
+                    slide(g, local - t.start);
+                }
+            }
             if let Some(t) = g.input.press.as_mut().filter(|t| t.id == id) {
                 t.moved |= t.start.distance(local) > 10.;
                 if t.moved && g.screen == Screen::Home {
@@ -306,6 +330,21 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
         TouchPhase::Ended => {
             if let Some(t) = g.input.stick.filter(|t| t.id == id) {
                 g.input.stick = None;
+                if !t.moved
+                    && let Some(p) = g.session.penguin_state()
+                {
+                    let delta = local - t.start;
+                    if delta.length() >= 19. {
+                        slide(g, delta);
+                    } else {
+                        let view = floor::View::circuit(g.area, p.size);
+                        let step = view.cell(1).x - view.cell(0).x;
+                        let delta = local - view.project([p.x, 0.12, p.z]);
+                        if delta.abs().max_element() >= step * 0.48 {
+                            slide(g, delta);
+                        }
+                    }
+                }
                 if g.session.arena == Arena::IceSlalom {
                     g.input.ski_target = Some(ski_target(g.area, local.x));
                 }
@@ -347,6 +386,35 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
             g.input = default();
             g.pause_because(Some("Касание прервано"));
         }
+    }
+}
+fn aim_hose(g: &mut Game, point: Vec2) {
+    if g.screen == Screen::Ready
+        && let Some(f) = g.session.fire_state()
+        && let Some(tile) =
+            floor::View::treasure(g.area).pick_window(point, &f, g.session.assistance)
+        && f.burning[tile as usize]
+    {
+        g.start();
+    }
+}
+fn slide(g: &mut Game, delta: Vec2) {
+    let dir = if delta.x.abs() > delta.y.abs() {
+        if delta.x > 0. { 1 } else { 3 }
+    } else if delta.y > 0. {
+        2
+    } else {
+        0
+    };
+    queue_slide(g, dir);
+}
+fn queue_slide(g: &mut Game, dir: u8) {
+    if let Some(p) = g.session.penguin_state()
+        && (p.sliding || p.can_slide(dir))
+    {
+        g.start();
+        // At most one buffered turn. Do not carry an old drag over a pause.
+        g.input.next.tile = Some(dir);
     }
 }
 fn penta_input(g: &mut Game, side: i8) {
@@ -515,7 +583,27 @@ pub fn step(
                     .pairs_state()
                     .map(|b| (b.size, b.mask.trailing_zeros() as usize))
             });
-        if let Some((n, first)) = grid {
+        if g.session.arena == Arena::IcePenguin {
+            if keys.any_just_pressed([KeyW, ArrowUp]) {
+                queue_slide(g, 0);
+            } else if keys.any_just_pressed([KeyS, ArrowDown]) {
+                queue_slide(g, 2);
+            } else if side != 0 {
+                queue_slide(g, if side > 0 { 1 } else { 3 });
+            }
+        } else if let Some(f) = g.session.fire_state() {
+            let dy = i32::from(keys.any_just_pressed([KeyS, ArrowDown]))
+                - i32::from(keys.any_just_pressed([KeyW, ArrowUp]));
+            if side != 0 || dy != 0 || keys.just_pressed(Space) {
+                let i = g.input.cursor.unwrap_or(4);
+                let col = (i % 3).saturating_add_signed(side as isize).min(2);
+                let row = (i / 3).saturating_add_signed(dy as isize).min(2);
+                g.input.cursor = Some(3 * row + col);
+            }
+            if keys.pressed(Space) && g.input.cursor.is_some_and(|i| f.burning[i]) {
+                g.start();
+            }
+        } else if let Some((n, first)) = grid {
             let cursor = g.input.cursor.unwrap_or(first);
             let dy = i32::from(keys.any_just_pressed([KeyS, ArrowDown]))
                 - i32::from(keys.any_just_pressed([KeyW, ArrowUp]));
@@ -578,7 +666,20 @@ pub(super) fn advance(g: &mut Game, dt: f64) {
         while g.accumulator >= 1. / 60. && g.screen == Screen::Run {
             g.accumulator -= 1. / 60.;
             let mut input = g.input.take();
-            if let Some(s) = g.session.treasure_state() {
+            if let Some(f) = g.session.fire_state() {
+                let tile = if let Some(t) = g.input.stick {
+                    floor::View::treasure(g.area).pick_window(t.at, &f, g.session.assistance)
+                } else if g.input.space {
+                    g.input.cursor.map(|i| i as u8)
+                } else {
+                    None
+                };
+                input = Input {
+                    tile,
+                    held: tile.is_some(),
+                    ..default()
+                };
+            } else if let Some(s) = g.session.treasure_state() {
                 let cast = g.input.cast_at.take();
                 let drag = g
                     .input

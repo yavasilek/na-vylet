@@ -86,6 +86,27 @@ impl View {
             },
         )
     }
+    pub fn pick_window(&self, point: Vec2, f: &rules::FireState, help: bool) -> Option<u8> {
+        let scale = self.focal / self.camera.translation.z;
+        let reach = scale
+            * if help {
+                Vec2::new(1.34, 1.095)
+            } else {
+                Vec2::new(1.21, 0.99)
+            };
+        f.positions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &pos)| {
+                let delta = (self.project(pos) - point).abs();
+                delta
+                    .cmple(reach)
+                    .all()
+                    .then_some((i, delta.length_squared()))
+            })
+            .min_by(|(i, a), (j, b)| f.burning[*j].cmp(&f.burning[*i]).then(a.total_cmp(b)))
+            .map(|(i, _)| i as u8)
+    }
     pub fn boat_target(&self, x: f32) -> f32 {
         let origin = self.project([0.; 3]).x;
         let right = self.project([3.6, 0., 0.]).x;
