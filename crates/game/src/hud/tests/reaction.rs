@@ -17,7 +17,13 @@ fn first_contact_starts_rope_run_and_every_cued_contact_clears_a_rope() {
             let free = Vec2::new(198., 385.);
             let ui = buttons(&g);
             let jump = center(&ui, Act::Jump);
-            assert_eq!(jump.x < 205., left);
+            // The original schema-1 build has only right-handed controls.
+            // Check both the old default and the preference after migration.
+            let expected_x = match (version(), left) {
+                ("0.1.0", _) | (_, false) => 337.,
+                (_, true) => 73.,
+            };
+            assert_eq!(jump, Vec2::new(expected_x, 757.));
             let start = if variant == 1 { free } else { jump };
             pointer(&mut g, &ui, 12, start, Started);
             pointer(&mut g, &ui, 12, start, Ended);
