@@ -100,7 +100,7 @@ impl Signal {
         p.end += epoch * period;
         (i, p)
     }
-    fn light(&self, ctx: Context) -> PartKind {
+    pub(super) fn light(&self, ctx: Context) -> PartKind {
         let (_, p) = self.phase(ctx.tick);
         if ctx.tick >= p.red {
             PartKind::Red

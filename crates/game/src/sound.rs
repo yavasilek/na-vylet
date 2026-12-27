@@ -1,5 +1,5 @@
 use super::*;
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Cue {
     Start,
     Warn,
@@ -31,7 +31,11 @@ pub fn play(
     active: Query<(Entity, &Expires)>,
 ) {
     // Discard even queued sources when leaving a round or a result screen.
-    if !g.store.slot().sound || !matches!(g.screen, Screen::Run | Screen::Result) {
+    let mode = g.store.slot().sound_mode();
+    if !matches!(
+        (mode, g.screen),
+        (SoundMode::All, Screen::Run | Screen::Result) | (SoundMode::Finish, Screen::Result)
+    ) {
         for (e, _) in &active {
             cmd.entity(e).try_despawn();
         }
@@ -48,7 +52,13 @@ pub fn play(
     for cue in g.events.drain(..) {
         cmd.spawn((
             AudioPlayer::new(bank.0[cue as usize].clone()),
-            PlaybackSettings::DESPAWN,
+            PlaybackSettings::DESPAWN.with_volume(bevy::audio::Volume::Linear(
+                if matches!(cue, Cue::Warn | Cue::Tile) {
+                    0.22
+                } else {
+                    0.4
+                },
+            )),
             Expires(expiry),
         ));
     }
@@ -57,6 +67,94 @@ pub fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[test]
+    fn fresh_profile_is_quiet_during_play_on_every_course() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Game::new(
+            Store::load(dir.path().to_owned(), 2),
+            Updater::desktop(),
+            Some(|| panic!("unexpected vibration")),
+            None,
+        );
+        for level in [Level::Rookie, Level::Pro] {
+            g.store.edit().level = level;
+            for arena in Arena::ALL {
+                g.train(arena, 0, true);
+                g.events.clear();
+                g.start();
+                for i in 0..2400 {
+                    assert!(g.events.is_empty(), "{arena:?} tick {i}");
+                    g.tick(Input {
+                        held: true,
+                        tap: i % 45 == 0,
+                        forward: 1.,
+                        side: 1,
+                        ..default()
+                    });
+                    if g.screen == Screen::Result {
+                        assert_eq!(g.events.len(), 1);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn full_audio_warns_only_on_countdown_and_finish_vibration_is_independent() {
+        static BUZZES: AtomicUsize = AtomicUsize::new(0);
+        let dir = tempfile::tempdir().unwrap();
+        let mut g = Game::new(
+            Store::load(dir.path().to_owned(), 2),
+            Updater::desktop(),
+            Some(|| {
+                BUZZES.fetch_add(1, Ordering::SeqCst);
+            }),
+            None,
+        );
+        for (mode, vibrate) in [(SoundMode::All, false), (SoundMode::Off, true)] {
+            g.store.edit().set_sound(mode);
+            g.store.edit().finish_vibration = vibrate;
+            g.race();
+            g.start();
+            let mut warnings = vec![];
+            for _ in 0..4800 {
+                assert_eq!(BUZZES.load(Ordering::SeqCst), 0);
+                g.tick(Input {
+                    held: true,
+                    ..default()
+                });
+                for event in g.events.drain(..) {
+                    assert_ne!(mode, SoundMode::Off);
+                    if event == Cue::Warn {
+                        warnings.push(g.session.tick);
+                    }
+                }
+                if g.screen == Screen::Result {
+                    break;
+                }
+            }
+            assert_eq!(g.session.outcome, Outcome::Qualified);
+            assert_eq!(BUZZES.load(Ordering::SeqCst), usize::from(vibrate));
+            if mode == SoundMode::All {
+                assert_eq!(warnings, [300, 360, 420]);
+            }
+        }
+        g.race();
+        g.start();
+        for _ in 0..4800 {
+            g.tick(Input::default());
+            if g.screen == Screen::Result {
+                break;
+            }
+        }
+        assert!(matches!(g.session.outcome, Outcome::Lost(_)));
+        assert_eq!(BUZZES.load(Ordering::SeqCst), 1);
+        assert!(g.events.is_empty());
+    }
+
     #[test]
     fn ready_screen_removes_unplayed_sounds_without_an_output_device() {
         let temp = tempfile::tempdir().unwrap();

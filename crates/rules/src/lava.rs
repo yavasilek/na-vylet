@@ -399,10 +399,13 @@ impl Track {
             }
         }
     }
-    pub fn hint(&self, ctx: Context, r: &Runner) -> String {
+    pub(super) fn countdown(&self, ctx: Context) -> Option<u32> {
         let left = (self.mode.lava_starts_s * HZ).saturating_sub(ctx.tick);
-        if left > 0 && left <= config().lava.warning_seconds * HZ {
-            return format!("Лава через {}", left.div_ceil(HZ));
+        (left > 0 && left <= config().lava.warning_seconds * HZ).then(|| left.div_ceil(HZ))
+    }
+    pub fn hint(&self, ctx: Context, r: &Runner) -> String {
+        if let Some(seconds) = self.countdown(ctx) {
+            return format!("Лава через {seconds}");
         }
         if r.rescue_ticks > 0 {
             return "Страховка!".into();

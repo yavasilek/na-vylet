@@ -654,17 +654,35 @@ impl Canvas<'_> {
                     16.,
                     SOFT,
                 );
+                let sound_y = top + 78.;
+                self.panel(rect(x, sound_y, w, 56.), CARD, 17.);
+                self.text(rect(x - 146., sound_y, 78., 50.), "Звук", 18., WHITE);
+                for (offset, label, mode) in [
+                    (-55., "Выкл.", SoundMode::Off),
+                    (41., "Финиш", SoundMode::Finish),
+                    (137., "Все", SoundMode::All),
+                ] {
+                    let selected = p.sound_mode() == mode;
+                    let pos = x + offset;
+                    let bounds = rect(pos, sound_y, 92., 54.);
+                    self.panel(
+                        rect(pos, sound_y, 90., 44.),
+                        if selected { MINT } else { DARK },
+                        14.,
+                    );
+                    self.text(bounds, label, 17., if selected { NAVY } else { SOFT });
+                    self.hits.push((bounds, Act::Sound(mode)));
+                }
                 let opts = [
-                    ("Звук", p.sound),
-                    ("Вибрация", p.vibration),
+                    ("Вибрация на финише", p.finish_vibration),
                     ("Контраст", p.contrast),
                     ("Меньше движения", p.calm),
                     ("Левая рука", p.left),
                     ("Экономия", p.eco),
                     ("Случайный маршрут", p.shuffle),
                 ];
-                let mut j = 0;
-                for (i, (name, on)) in opts.into_iter().enumerate() {
+                let mut j = 1;
+                for (i, (name, on)) in (1..).zip(opts) {
                     if (i == 1 && g.haptic.is_none())
                         || (i == 4 && stage() < 2)
                         || (i == 6 && stage() < 5)
@@ -1382,6 +1400,45 @@ mod tests {
         assert!(g.store.slot().unlocked().stripe);
         g.race();
         assert!(g.ghost.is_none());
+    }
+    #[test]
+    fn old_sound_preferences_upgrade_quietly_and_only_change_in_selected_slot() {
+        let (mut g, dir) = isolated();
+        std::fs::write(
+            dir.path().join("profiles.json"),
+            r#"{
+            "active":0,"schema":2,"slots":[
+                {"sound":true,"vibration":true,"cups":3,"best":{"lava_rise/start/normal":2197}},
+                {"sound":false,"vibration":false,"left":true,"cups":5}
+            ]
+        }"#,
+        )
+        .unwrap();
+        g.store = Store::load(dir.path().to_owned(), 2);
+        assert_eq!(g.store.slot().sound_mode(), SoundMode::Finish);
+        assert!(g.store.data.slots.iter().all(|p| !p.finish_vibration));
+        let second = g.store.data.slots[1].clone();
+        assert_eq!(second.sound_mode(), SoundMode::Off);
+        assert!(second.left);
+        g.go(Screen::Settings);
+        for mode in [
+            SoundMode::All,
+            SoundMode::Off,
+            SoundMode::Finish,
+            SoundMode::All,
+        ] {
+            tap(&mut g, Act::Sound(mode));
+            g.store = Store::load(dir.path().to_owned(), 2);
+            assert_eq!(g.store.slot().sound_mode(), mode);
+            assert!(!g.store.slot().finish_vibration);
+        }
+        tap(&mut g, Act::Toggle(1));
+        g.store = Store::load(dir.path().to_owned(), 2);
+        assert!(g.store.slot().finish_vibration);
+        assert_eq!(g.store.slot().sound_mode(), SoundMode::All);
+        assert_eq!(g.store.slot().cups, 3);
+        assert_eq!(g.store.slot().best["lava_rise/start/normal"], 2197);
+        assert_eq!(g.store.data.slots[1], second);
     }
     #[test]
     fn no_overlapping_actions_on_settings_dual_screen_and_portrait() {

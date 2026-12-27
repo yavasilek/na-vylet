@@ -178,7 +178,7 @@ mod maze;
 mod penta;
 mod session;
 mod signal;
-pub use session::Session;
+pub use session::{CourseCue, Session};
 
 pub const AXIS_RADIUS: f32 = 0.28;
 const DT: f32 = 1.0 / HZ as f32;

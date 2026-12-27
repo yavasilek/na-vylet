@@ -1,5 +1,14 @@
 use super::*;
 
+/// Signals tied to the player's surroundings, independent of HUD wording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CourseCue {
+    Countdown(u32),
+    Stop,
+    Jump,
+    Landing,
+}
+
 #[derive(Clone, Debug)]
 enum Course {
     Lava(lava::Track),
@@ -440,6 +449,22 @@ impl Session {
             && matches!(&self.course,Course::Bridge(bridge)
             if bridge.can_preview(self.ctx(),&self.runners[0],self.timer.then_some(self.limit)))
     }
+    pub fn course_cue(&self) -> Option<CourseCue> {
+        let ctx = self.ctx();
+        let r = &self.runners[0];
+        if ctx.tick == 0 || r.rescue_ticks > 0 || self.outcome != RoundOutcome::Running {
+            return None;
+        }
+        match &self.course {
+            Course::Lava(t) => t.countdown(ctx).map(CourseCue::Countdown),
+            Course::Stop(t) if t.light(ctx) == PartKind::Warning => Some(CourseCue::Stop),
+            Course::Sweep(t) if t.jump_now(ctx, r) => Some(CourseCue::Jump),
+            Course::Rope(t) if t.jump_now(r) => Some(CourseCue::Jump),
+            Course::Bridge(_) if r.bridge.landed_now(ctx) => Some(CourseCue::Landing),
+            _ => None,
+        }
+    }
+
     pub fn hint(&self) -> String {
         let ctx = self.ctx();
         let r = &self.runners[0];

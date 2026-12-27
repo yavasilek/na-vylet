@@ -259,6 +259,9 @@ impl Sweep {
         }
         RoundOutcome::Running
     }
+    pub(super) fn jump_now(&self, ctx: Context, r: &Runner) -> bool {
+        !(self.reversed && ctx.tick <= self.resume) && self.eta(ctx, r) <= ctx.choose(25., 21.)
+    }
     pub fn hint(&self, ctx: Context, r: &Runner) -> String {
         if ctx.tick == 0 {
             return "Прыгай через балку".into();
@@ -266,11 +269,10 @@ impl Sweep {
         if self.reversed && ctx.tick <= self.resume {
             return "Разворот!".into();
         }
-        let eta = self.eta(ctx, r);
-        if eta <= ctx.choose(25., 21.) {
+        if self.jump_now(ctx, r) {
             return "Прыгай!".into();
         }
-        if eta <= ctx.warning(ctx.choose(55, 39)) as f32 {
+        if self.eta(ctx, r) <= ctx.warning(ctx.choose(55, 39)) as f32 {
             return "Балка близко".into();
         }
         if ctx.variant == 1 && !self.reversed && ctx.tick >= 15 * HZ {
@@ -430,13 +432,17 @@ impl Ropes {
         }
         r.crossing(ctx.tick, before, self.end);
     }
+    pub(super) fn jump_now(&self, r: &Runner) -> bool {
+        self.lines
+            .get(r.jump.rope)
+            .is_some_and(|&(s, _)| Self::eta(r, s) <= 0.34)
+    }
     pub fn hint(&self, ctx: Context, r: &Runner) -> String {
         if r.rescue_ticks > 0 {
             return "Страховка!".into();
         }
         if let Some(&(s, h)) = self.lines.get(r.jump.rope) {
-            let time = Self::eta(r, s);
-            if time <= 0.34 {
+            if self.jump_now(r) {
                 return "Прыгай!".into();
             }
             if Self::warning(ctx, r, s) {

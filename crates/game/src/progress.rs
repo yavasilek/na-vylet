@@ -17,12 +17,22 @@ pub struct Look {
     pub visor: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundMode {
+    Off,
+    Finish,
+    All,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Slot {
     pub level: Difficulty,
     pub sound: bool,
-    pub vibration: bool,
+    // Keep the existing sound switch. Neither new option inherits the old
+    // default-on vibration for hint changes.
+    pub race_sounds: bool,
+    pub finish_vibration: bool,
     pub contrast: bool,
     pub calm: bool,
     pub left: bool,
@@ -41,7 +51,8 @@ impl Default for Slot {
         Self {
             level: Difficulty::Rookie,
             sound: true,
-            vibration: true,
+            race_sounds: false,
+            finish_vibration: false,
             contrast: false,
             calm: false,
             left: false,
@@ -58,6 +69,17 @@ impl Default for Slot {
     }
 }
 impl Slot {
+    pub fn sound_mode(&self) -> SoundMode {
+        match (self.sound, self.race_sounds) {
+            (false, _) => SoundMode::Off,
+            (true, false) => SoundMode::Finish,
+            (true, true) => SoundMode::All,
+        }
+    }
+    pub fn set_sound(&mut self, mode: SoundMode) {
+        self.sound = mode != SoundMode::Off;
+        self.race_sounds = mode == SoundMode::All;
+    }
     pub fn won(&self, arena: ArenaId) -> bool {
         self.best
             .keys()

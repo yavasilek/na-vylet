@@ -67,7 +67,7 @@ fn two_qualifiers_and_saved_settings() {
         qualify(&mut g);
         tap(&mut g, Act::Go(Screen::Settings));
         assert_eq!(has(&g, Act::Toggle(4)), stage() >= 2);
-        tap(&mut g, Act::Toggle(0));
+        tap(&mut g, Act::Sound(SoundMode::Off));
         tap(&mut g, Act::Go(Screen::Closet));
         tap(&mut g, Act::Gear(0));
         tap(&mut g, Act::Back);

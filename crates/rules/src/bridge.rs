@@ -19,6 +19,11 @@ pub(super) struct Motion {
     retry: bool,
     pub penalty: u32,
 }
+impl Motion {
+    pub(super) fn landed_now(&self, ctx: Context) -> bool {
+        !self.retry && self.landed == ctx.tick
+    }
+}
 #[derive(Clone, Debug)]
 pub(super) struct Bridge {
     path: Vec<i8>,

@@ -11,7 +11,7 @@ mod world;
 
 use bevy::{prelude::*, window::WindowResolution};
 use control::{Area, Controls};
-use progress::Store;
+use progress::{SoundMode, Store};
 use rules::{
     ArenaId as Arena, Difficulty as Level, Input, PlayKind as Kind, RoundOutcome as Outcome,
     Session,
@@ -83,6 +83,7 @@ enum Act {
     Back,
     Slot(usize),
     Level(Level),
+    Sound(SoundMode),
     Toggle(u8),
     Gear(u8),
     Parents,
@@ -124,7 +125,7 @@ struct Game {
     prior: Vec<Vec3>,
     velocity: Vec<Vec3>,
     events: Vec<sound::Cue>,
-    was_hint: String,
+    last_cue: Option<rules::CourseCue>,
     help: bool,
     timer: bool,
     ghost: Option<rules::Ghost>,
@@ -157,7 +158,7 @@ impl Game {
             prior: vec![],
             velocity: vec![],
             events: vec![],
-            was_hint: String::new(),
+            last_cue: None,
             help: false,
             timer: false,
             ghost: None,
@@ -234,7 +235,7 @@ impl Game {
         self.ghost = None;
         self.prior.clear();
         self.velocity.clear();
-        self.was_hint.clear();
+        self.last_cue = None;
         #[cfg(debug_assertions)]
         self.trace.clear();
         self.go(Screen::Ready);
@@ -319,11 +320,14 @@ impl Game {
                 }
                 self.store.save();
             }
+            Act::Sound(mode) => {
+                self.store.edit().set_sound(mode);
+                self.store.save();
+            }
             Act::Toggle(i) => {
                 let p = self.store.edit();
                 match i {
-                    0 => p.sound ^= true,
-                    1 => p.vibration ^= true,
+                    1 => p.finish_vibration ^= true,
                     2 => p.contrast ^= true,
                     3 => p.calm ^= true,
                     4 => p.left ^= true,
@@ -400,7 +404,9 @@ impl Game {
         if self.screen == Screen::Ready {
             self.screen = Screen::Run;
             self.elapsed = 0.;
-            self.events.push(sound::Cue::Start);
+            if self.store.slot().sound_mode() == SoundMode::All {
+                self.events.push(sound::Cue::Start);
+            }
         }
     }
     fn finish(&mut self) {
@@ -410,11 +416,22 @@ impl Game {
             .edit()
             .record(&self.session, id, self.league, stage() >= 3);
         self.store.save();
-        self.events.push(match self.session.outcome {
-            Outcome::Champion if stage() >= 3 => sound::Cue::Win,
-            Outcome::Lost(_) | Outcome::Nobody => sound::Cue::Drop,
-            _ => sound::Cue::Pass,
-        });
+        self.events.clear();
+        if matches!(
+            self.session.outcome,
+            Outcome::Qualified | Outcome::Champion | Outcome::Completed
+        ) && self.store.slot().finish_vibration
+            && let Some(vibrate) = self.haptic
+        {
+            vibrate();
+        }
+        if self.store.slot().sound {
+            self.events.push(match self.session.outcome {
+                Outcome::Champion if stage() >= 3 => sound::Cue::Win,
+                Outcome::Lost(_) | Outcome::Nobody => sound::Cue::Drop,
+                _ => sound::Cue::Pass,
+            });
+        }
         #[cfg(debug_assertions)]
         if let Ok(trace) = serde_json::to_vec(&(
             rules::RULES_VERSION,
@@ -452,32 +469,26 @@ impl Game {
             self.finish();
             return;
         }
-        if input.tap && s.arena != Arena::LavaRise {
-            self.events.push(sound::Cue::Tile);
+        if self.store.slot().sound_mode() != SoundMode::All {
+            return;
         }
-        if s.tick.is_multiple_of(17)
+        let cue = s.course_cue();
+        if let Some(event) = cue
+            && cue != self.last_cue
+        {
+            self.events.push(match event {
+                rules::CourseCue::Countdown(_) | rules::CourseCue::Stop => sound::Cue::Warn,
+                rules::CourseCue::Jump => sound::Cue::Swoosh,
+                rules::CourseCue::Landing => sound::Cue::Tile,
+            });
+        } else if s.tick.is_multiple_of(17)
+            && s.runners[0].rescue_ticks == 0
             && self.velocity[0].length() > 0.15
             && s.runners[0].ground >= s.runners[0].y - 0.02
         {
             self.events.push(sound::Cue::Step);
         }
-        let hint = s.hint();
-        if self.was_hint != hint {
-            if !self.was_hint.is_empty() {
-                self.events
-                    .push(if matches!(s.arena, Arena::RopeRun | Arena::SweepFinal) {
-                        sound::Cue::Swoosh
-                    } else {
-                        sound::Cue::Warn
-                    });
-                if self.store.slot().vibration
-                    && let Some(v) = self.haptic
-                {
-                    v();
-                }
-            }
-            self.was_hint = hint;
-        }
+        self.last_cue = cue;
     }
 }
 
