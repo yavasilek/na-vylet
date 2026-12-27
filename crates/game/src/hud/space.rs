@@ -123,8 +123,11 @@ impl Canvas<'_> {
                 MINT,
             );
         }
+        self.board_cursor(s.size);
+    }
+    pub(super) fn board_cursor(&mut self, size: usize) {
         if let Some(i) = self.g.input.cursor {
-            let view = floor::View::circuit(self.g.area, s.size);
+            let view = floor::View::circuit(self.g.area, size);
             let p = view.cell(i);
             let span = view.cell(1).x - view.cell(0).x - 5.;
             for d in [-0.5, 0.5] {

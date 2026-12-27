@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 #[derive(Default)]
 struct Driver {
     bridge: [i8; 10],
+    seen: [Option<u8>; 25],
     last_hint: String,
     jump_sent: bool,
     maze_path: Vec<[f32; 2]>,
@@ -108,6 +109,26 @@ impl Driver {
                 held: g.lander_state().unwrap().brake,
                 ..Input::default()
             },
+            SeaTreasure => {
+                let s = g.treasure_state().unwrap();
+                Input {
+                    x: s.target,
+                    tap: s.can_aim && !s.blocked,
+                    ..Input::default()
+                }
+            }
+            FindPairs => {
+                let s = g.pairs_state().unwrap();
+                for (known, visible) in self.seen.iter_mut().zip(s.cards) {
+                    if visible.is_some() {
+                        *known = visible;
+                    }
+                }
+                Input {
+                    tile: s.next_pick(&self.seen),
+                    ..Input::default()
+                }
+            }
             PowerGrid => Input {
                 tile: g.circuit_state().unwrap().next_turn(),
                 ..Input::default()
@@ -356,7 +377,7 @@ fn checkpoint_rewind_discards_the_abandoned_ghost_segment() {
 }
 
 #[test]
-fn ten_arenas_are_playable_across_100_seeds() {
+fn twelve_arenas_are_playable_across_100_seeds() {
     for seed in 0..100 {
         for arena in [
             ChaseMaze,
@@ -369,6 +390,8 @@ fn ten_arenas_are_playable_across_100_seeds() {
             BalloonPop,
             MoonLanding,
             PowerGrid,
+            SeaTreasure,
+            FindPairs,
         ] {
             for variant in 0..3 {
                 for difficulty in [Pro, Rookie] {

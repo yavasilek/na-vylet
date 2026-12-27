@@ -211,12 +211,17 @@ impl Game {
             self.timer = self.store.slot().level == Level::Pro;
             self.help = false;
         }
+        if !matches!(
+            (self.screen, screen),
+            (Screen::Records(..), Screen::Records(..))
+        ) {
+            self.page = 0;
+        }
         self.screen = screen;
         self.scene += 1;
         self.elapsed = 0.;
         self.input = default();
         self.accumulator = 0.;
-        self.page = 0;
     }
     fn begin_frame(&mut self, focus_lost: bool, dt: f64) -> Option<f64> {
         if focus_lost {

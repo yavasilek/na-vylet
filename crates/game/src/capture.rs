@@ -167,6 +167,13 @@ fn record(
         "circuit",
         "circuit-spiral",
         "circuit-help",
+        "treasure",
+        "treasure-current",
+        "treasure-reef",
+        "pairs",
+        "pairs-diamond",
+        "pairs-help",
+        "records-more",
     ];
     let end = if run.thumbs {
         Arena::ALL.len() as u32
@@ -262,6 +269,22 @@ fn record(
     if run.thumbs {
         if frame == 0 {
             g.session = Session::training(Arena::ALL[n as usize], Level::Rookie, 27, 0);
+            if g.session.arena == Arena::SeaTreasure {
+                let x = g.session.treasure_state().unwrap().target;
+                g.session.step(Input {
+                    x,
+                    tap: true,
+                    ..default()
+                });
+                while !g
+                    .session
+                    .treasure_state()
+                    .is_some_and(|t| t.carrying && t.magnet[1] >= 3.9)
+                {
+                    g.session.step(default());
+                    assert!(g.session.tick < 180);
+                }
+            }
             if g.session.arena == Arena::MoonLanding {
                 for i in 0..79 {
                     g.session.step(Input {
@@ -650,10 +673,70 @@ fn record(
                     light_chain(&mut g.session, if n == 56 { 10 } else { 5 });
                 }
             }
+            58..=60 => {
+                g.session = Session::training(
+                    Arena::SeaTreasure,
+                    if n == 58 { Level::Rookie } else { Level::Pro },
+                    27,
+                    (n - 58) as u8,
+                );
+                g.ready();
+                if n != 58 {
+                    g.start();
+                    let x = g.session.treasure_state().unwrap().target;
+                    g.session.step(Input {
+                        held: true,
+                        x,
+                        ..default()
+                    });
+                }
+            }
+            61..=63 => {
+                g.session = Session::training(
+                    Arena::FindPairs,
+                    if n == 61 { Level::Rookie } else { Level::Pro },
+                    27,
+                    (n - 61) as u8,
+                );
+                g.session.set_assistance(n == 63);
+                g.ready();
+                if n != 61 {
+                    g.start();
+                    let mut seen = [None; 25];
+                    loop {
+                        let p = g.session.pairs_state().unwrap();
+                        if (n == 62 && p.found >= 2 && p.first.is_some() && p.ready)
+                            || (n == 63 && p.advice.is_some())
+                        {
+                            break;
+                        }
+                        for (k, v) in seen.iter_mut().zip(p.cards) {
+                            if v.is_some() {
+                                *k = v;
+                            }
+                        }
+                        let tile = g
+                            .session
+                            .tick
+                            .is_multiple_of(17)
+                            .then(|| p.next_pick(&seen))
+                            .flatten();
+                        g.session.step(Input { tile, ..default() });
+                        assert!(g.session.tick < 1800);
+                    }
+                    for _ in 0..11 {
+                        g.session.step(default());
+                    }
+                }
+            }
+            64 => {
+                g.go(Screen::Records(Level::Rookie, false));
+                g.act(Act::Page(1));
+            }
             _ => {}
         }
     }
-    if (24..=57).contains(&n) {
+    if (24..=64).contains(&n) {
         // Cancel this frame's dt before the input system advances the clock.
         g.accumulator = -time.delta_secs_f64();
     }

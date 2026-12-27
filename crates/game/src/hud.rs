@@ -2,6 +2,7 @@ use super::*;
 mod bridge;
 mod carnival;
 mod challenges;
+mod coast;
 mod penta;
 mod reaction;
 mod records;
@@ -414,7 +415,7 @@ impl Canvas<'_> {
                 WHITE,
             );
             self.hits.push((card, Act::Go(Screen::Select(a))));
-            if matches!(a, Arena::MoonLanding | Arena::PowerGrid) && !p.won(a) {
+            if matches!(a, Arena::SeaTreasure | Arena::FindPairs) && !p.won(a) {
                 let badge = rect(card.min.x + 42., card.max.y - 19., 66., 23.);
                 self.panel(badge, GOLD, 8.);
                 self.text(badge, "НОВОЕ", 13., NAVY);
@@ -490,6 +491,14 @@ impl Canvas<'_> {
             self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
         }
         let minimal = g.area.size.y < 550.;
+        if let Some(state) = s.treasure_state() {
+            self.treasure(state);
+            return;
+        }
+        if let Some(state) = s.pairs_state() {
+            self.pairs(state, ready);
+            return;
+        }
         if let Some(state) = s.lander_state() {
             self.lander(state, ready);
             return;
@@ -666,16 +675,20 @@ impl Canvas<'_> {
         if g.screen == Screen::Result
             && g.elapsed < 0.75
             && matches!(s.outcome, Outcome::Completed | Outcome::Qualified)
-            && matches!(s.arena, Arena::MoonLanding | Arena::PowerGrid)
+            && matches!(
+                s.arena,
+                Arena::MoonLanding | Arena::PowerGrid | Arena::SeaTreasure | Arena::FindPairs
+            )
         {
             let banner = rect(x, 64., 308., 62.);
             self.panel(banner, DARK, 18.);
             self.text(
                 banner,
-                if s.arena == Arena::PowerGrid {
-                    "Лампа горит!"
-                } else {
-                    "Мягкая посадка!"
+                match s.arena {
+                    Arena::PowerGrid => "Лампа горит!",
+                    Arena::SeaTreasure => "Все сундуки на борту!",
+                    Arena::FindPairs => "Все пары найдены!",
+                    _ => "Мягкая посадка!",
                 },
                 26.,
                 GOLD,
@@ -1131,6 +1144,16 @@ impl Canvas<'_> {
                         "Посадки  {}/{}   •   Повторы  {}",
                         state.landed, state.total, state.missed
                     )
+                } else if lost && let Some(state) = s.treasure_state() {
+                    format!(
+                        "Сундуки  {}/{}   •   Промахи  {}",
+                        state.collected, state.total, state.missed
+                    )
+                } else if lost && let Some(state) = s.pairs_state() {
+                    format!(
+                        "Пары  {}/{}   •   Попытки  {}",
+                        state.found, state.total, state.turns
+                    )
                 } else if lost && let Some(state) = s.circuit_state() {
                     format!(
                         "Цепь  {}/{}   •   Ходы  {}",
@@ -1471,6 +1494,7 @@ mod tests {
 
     mod carnival;
     mod challenges;
+    mod coast;
     mod reaction;
     mod space;
     mod sports;

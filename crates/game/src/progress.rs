@@ -45,7 +45,7 @@ pub enum SoundMode {
 }
 
 // Both profile schemas use ArenaId as an array index. New arenas go at the end.
-const PREVIOUS_ARENA_COUNTS: [usize; 4] = [8, 10, 12, 14];
+const PREVIOUS_ARENA_COUNTS: &[usize] = &[8, 10, 12, 14, 16];
 const ARENA_COUNT: usize = ArenaId::ALL.len();
 
 fn known_counts(len: usize) -> bool {
@@ -695,7 +695,85 @@ mod tests {
                 for key in ["best", "ghosts"] {
                     assert_eq!(saved["slots"][i][key], old["slots"][i][key]);
                 }
-                assert_eq!(saved["slots"][i]["defeats"].as_array().unwrap().len(), 16);
+                assert_eq!(
+                    saved["slots"][i]["defeats"].as_array().unwrap().len(),
+                    ARENA_COUNT
+                );
+            }
+            assert_eq!(Store::load(dir.path().to_owned(), 2).data, store.data);
+        }
+    }
+    #[test]
+    fn sixteen_arena_upgrade_preserves_landing_and_simultaneous_grid_points() {
+        for schema in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("profiles.json");
+            let old = serde_json::json!({
+                "schema":schema,"active":1,"serial":443,
+                "slots":[
+                    {"level":"rookie","defeats":[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,255],
+                     "best":{"moon_landing/start/normal":6,"power_grid/start/help":1270},
+                     "ghosts":{"moon_landing/start/normal/0":{
+                         "version":1,"arena":"moon_landing","difficulty":"rookie",
+                         "seed":84,"variant":0,"assistance":false,"ticks":6,"timer":false,
+                         "samples":[[0,180,0],[5,110,-3],[10,0,-9]]
+                     }}},
+                    {"level":"pro","defeats":[16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1],
+                     "last_result":442,"last_cup":437,"cups":9,"left":true,
+                     "look":{"visor":true,"color_index":6},
+                     "best":{"lava_rise/pro/normal":1790,"memory_bridge/pro/normal":1201,
+                             "star_hunt/pro/normal":1503,"ball_toss/pro/help":900,
+                             "tower_stack/pro/normal":844,"balloon_pop/pro/help":681,
+                             "moon_landing/pro/normal":728,"power_grid/pro/help":6},
+                     "ghosts":{"power_grid/pro/help/1":{
+                         "version":1,"arena":"power_grid","difficulty":"pro",
+                         "seed":28,"variant":1,"assistance":true,"ticks":6,"timer":true,
+                         "samples":[[0,0,0],[0,0,0],[0,0,0]],"hit_ticks":[2,2,6]
+                     }}}
+                ]
+            });
+            let bytes = serde_json::to_vec(&old).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let mut store = Store::load(dir.path().to_owned(), 2);
+            assert!(store.warning.is_none());
+            assert_eq!(
+                (store.data.schema, store.data.active, store.data.serial),
+                (2, 1, 443)
+            );
+            let [one, two] = &store.data.slots;
+            check_counts(
+                one,
+                &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 255],
+            );
+            check_counts(
+                two,
+                &[16, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1],
+            );
+            assert_eq!((two.last_result, two.last_cup, two.cups), (442, 437, 9));
+            assert_eq!((two.medals(), two.look.color_index), (8, 6));
+            assert!(two.left && two.look.visor && two.unlocked().visor);
+            assert_eq!(
+                one.best_ticks(ArenaId::MoonLanding, one.level, false),
+                Some(6)
+            );
+            assert_eq!(two.best_ticks(ArenaId::PowerGrid, two.level, true), Some(6));
+            let grid = &two.ghosts["power_grid/pro/help/1"];
+            assert_eq!(
+                (grid.hits_at(1), grid.hits_at(2), grid.hits_at(6)),
+                (0, 2, 3)
+            );
+            assert!(store.save());
+            assert_eq!(fs::read(dir.path().join("profiles.bak")).unwrap(), bytes);
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            for i in 0..2 {
+                for key in ["best", "ghosts"] {
+                    assert_eq!(saved["slots"][i][key], old["slots"][i][key]);
+                }
+                assert_eq!(
+                    saved["slots"][i]["defeats"].as_array().unwrap().len(),
+                    ARENA_COUNT
+                );
             }
             assert_eq!(Store::load(dir.path().to_owned(), 2).data, store.data);
         }
@@ -722,6 +800,8 @@ mod tests {
             "balloon_pop",
             "moon_landing",
             "power_grid",
+            "sea_treasure",
+            "find_pairs",
         ];
         assert_eq!(ARENA_COUNT, ids.len());
         for (i, arena) in ArenaId::ALL.into_iter().enumerate() {
@@ -741,6 +821,8 @@ mod tests {
             ArenaId::BalloonPop,
             ArenaId::MoonLanding,
             ArenaId::PowerGrid,
+            ArenaId::SeaTreasure,
+            ArenaId::FindPairs,
         ]
         .into_iter()
         .enumerate()
@@ -766,7 +848,9 @@ mod tests {
         slot.defeats[ArenaId::BalloonPop as usize] = 6;
         slot.defeats[ArenaId::MoonLanding as usize] = 7;
         slot.defeats[ArenaId::PowerGrid as usize] = 8;
-        store.data.serial = 16;
+        slot.defeats[ArenaId::SeaTreasure as usize] = 9;
+        slot.defeats[ArenaId::FindPairs as usize] = 10;
+        store.data.serial = 20;
         assert!(store.save());
         let loaded = Store::load(dir.path().to_owned(), 2);
         assert_eq!(loaded.data, store.data);
@@ -779,7 +863,7 @@ mod tests {
         let path = dir.path().join("profiles.json");
         let mut store = Store::load(dir.path().to_owned(), 2);
         assert!(store.save());
-        for len in [9, 11, 13, 15, 17] {
+        for len in [9, 11, 13, 15, 17, ARENA_COUNT + 1] {
             let mut file = serde_json::to_value(&store.data).unwrap();
             file["slots"][1]["defeats"] = serde_json::json!(vec![1; len]);
             let bytes = serde_json::to_vec(&file).unwrap();
@@ -800,7 +884,7 @@ mod tests {
         let original = fs::read(&main).unwrap();
         for future in [
             serde_json::json!({"schema":99}),
-            serde_json::json!({"schema":2,"slots":[{},{"defeats":vec![1;17]}]}),
+            serde_json::json!({"schema":2,"slots":[{},{"defeats":vec![1;ARENA_COUNT + 1]}]}),
         ] {
             let bytes = serde_json::to_vec(&future).unwrap();
             fs::write(&backup, &bytes).unwrap();

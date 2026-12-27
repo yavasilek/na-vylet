@@ -13,6 +13,7 @@ mod keeper;
 mod lander;
 mod maze;
 mod motion;
+mod pairs;
 mod rivals;
 mod slalom;
 mod stars;
@@ -20,6 +21,7 @@ mod tiles;
 mod toss;
 mod tower;
 mod track;
+mod treasure;
 
 pub(super) use rivals::rival_color;
 
@@ -48,6 +50,8 @@ enum Shape {
     Balloon,
     Space,
     Elbow,
+    Sea,
+    Card,
 }
 use Shape::*;
 struct Item {
@@ -565,6 +569,8 @@ pub fn setup(
     mesh.insert(Slope, meshes.add(slalom::slope()));
     mesh.insert(Alps, meshes.add(slalom::alps()));
     mesh.insert(Balloon, meshes.add(balloons::mesh()));
+    mesh.insert(Card, meshes.add(pairs::card()));
+    mesh.insert(Sea, meshes.add(treasure::mesh()));
     mesh.insert(Space, meshes.add(lander::mesh()));
     mesh.insert(Elbow, meshes.add(circuit::elbow()));
     mesh.insert(Rim, meshes.add(stadium::disc_rim()));
@@ -644,6 +650,13 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
                 let p = v(0., s.lander_state().unwrap().altitude + 0.91, 0.);
                 return Transform::from_translation(p + v(0.82, 0.48, 4.95)).looking_at(p, Vec3::Y);
             }
+            ArenaId::SeaTreasure => {
+                let p = v(s.treasure_state().unwrap().magnet[0], 5.56, 0.);
+                return Transform::from_translation(p + v(0.3, 0.15, 6.1)).looking_at(p, Vec3::Y);
+            }
+            ArenaId::FindPairs => {
+                return Transform::from_xyz(0., 6.68, 2.78).looking_at(v(0., 0., 0.18), Vec3::Y);
+            }
             ArenaId::PowerGrid => {
                 return Transform::from_xyz(0., 7.44, 2.6).looking_at(v(0., 0., 0.32), Vec3::Y);
             }
@@ -690,6 +703,10 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
         }
         ArenaId::ChaseMaze => (pos + v(0., 10.8, 4.8) * span, pos + v(0., 0., -1.2)),
         ArenaId::StarHunt => return super::floor::View::hunt(g.area).camera,
+        ArenaId::FindPairs => {
+            return super::floor::View::circuit(g.area, s.pairs_state().unwrap().size).camera;
+        }
+        ArenaId::SeaTreasure => return super::floor::View::treasure(g.area).camera,
         ArenaId::BalloonPop => return super::floor::View::balloons(g.area).camera,
         ArenaId::PowerGrid => {
             return super::floor::View::circuit(g.area, s.circuit_state().unwrap().size).camera;
@@ -800,6 +817,10 @@ pub fn draw(
     } = assets;
     let slot = g.store.slot();
     let menu = g.showcase();
+    let custom_scene = matches!(
+        s.arena,
+        ArenaId::MoonLanding | ArenaId::PowerGrid | ArenaId::SeaTreasure | ArenaId::FindPairs
+    );
     let aspect = g.area.size.x / g.area.size.y.max(1.);
     let sun = if slot.calm { 0. } else { g.clock };
     let wave_time = if menu { sun } else { s.tick as f32 / 60. };
@@ -822,6 +843,8 @@ pub fn draw(
             -1.1
         } else if s.arena == ArenaId::LavaRise {
             s.lava_y()
+        } else if custom_scene {
+            -100.
         } else {
             -2.4
         };
@@ -850,6 +873,8 @@ pub fn draw(
                 | ArenaId::BalloonPop
                 | ArenaId::MoonLanding
                 | ArenaId::PowerGrid
+                | ArenaId::SeaTreasure
+                | ArenaId::FindPairs
         );
     f.scene = g.scene;
     let (mut tr, mut projection, mut msaa) = cam.into_inner();
@@ -871,7 +896,7 @@ pub fn draw(
         base: Vec3::ZERO,
         q: ID,
     };
-    if menu || !matches!(s.arena, ArenaId::MoonLanding | ArenaId::PowerGrid) {
+    if menu || !custom_scene {
         b.shape(Arena, Vec3::Z * scenery_z, ID, Vec3::ONE, 0);
     }
     let v = Vec3::new;
@@ -979,6 +1004,12 @@ pub fn draw(
         } else if s.arena == ArenaId::MoonLanding {
             lander::draw(&mut b, &g);
             &[][..]
+        } else if s.arena == ArenaId::SeaTreasure {
+            treasure::draw(&mut b, &g);
+            &[][..]
+        } else if s.arena == ArenaId::FindPairs {
+            pairs::draw(&mut b, &g);
+            &[][..]
         } else if s.arena == ArenaId::PowerGrid {
             circuit::draw(&mut b, &g);
             &[][..]
@@ -1030,6 +1061,8 @@ pub fn draw(
                 | ArenaId::BalloonPop
                 | ArenaId::MoonLanding
                 | ArenaId::PowerGrid
+                | ArenaId::SeaTreasure
+                | ArenaId::FindPairs
         );
         if let Some(ghost) = &g.ghost
             && !individual
@@ -1064,9 +1097,7 @@ pub fn draw(
         let fraction = f.exit_clock.fraction(s.tick, g.accumulator);
         let departure = |r: &rules::Runner| rivals::departure(r, s.tick, fraction, animate_exits);
         for (i, r) in s.runners.iter().enumerate() {
-            if matches!(s.arena, ArenaId::MoonLanding | ArenaId::PowerGrid)
-                || (i != 0 && individual)
-            {
+            if custom_scene || (i != 0 && individual) {
                 // Each competitor has a separate field. The HUD shows the leading score.
                 continue;
             }

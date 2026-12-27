@@ -77,10 +77,12 @@ pub struct Controls {
     pub stick: Option<Touch>,
     floor_press: Option<(u32, u8)>,
     // Several quick taps on a corner must produce several quarter turns.
-    circuit_turns: std::collections::VecDeque<u8>,
+    tile_queue: std::collections::VecDeque<u8>,
     pub(super) cursor: Option<usize>,
     // Keep the last thumb position until physics samples it, even for a very short tap.
     ski_target: Option<f32>,
+    // A release carries its own position even if no render tick saw the drag.
+    cast_at: Option<f32>,
     pub press: Option<Touch>,
     pub next: Input,
     pub hint_until: f32,
@@ -109,7 +111,7 @@ impl Controls {
     pub(super) fn take(&mut self) -> Input {
         let axes = self.axes();
         let mut i = std::mem::take(&mut self.next);
-        if let Some(tile) = self.circuit_turns.pop_front() {
+        if let Some(tile) = self.tile_queue.pop_front() {
             i.tile = Some(tile);
         }
         i.held |= self.stick.is_some() || self.space || self.keys != Vec2::ZERO;
@@ -187,6 +189,8 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         | Arena::IceSlalom
                         | Arena::MoonLanding
                         | Arena::PowerGrid
+                        | Arena::SeaTreasure
+                        | Arena::FindPairs
                         | Arena::StopGo
                         | Arena::Pentasprint
                 );
@@ -197,13 +201,26 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 if g.input.stick.is_some() && stick {
                     return;
                 }
+                if let Some(board) = g.session.pairs_state() {
+                    g.input.cursor = None;
+                    if g.screen == Screen::Ready {
+                        g.start();
+                    } else if let Some(tile) =
+                        floor::View::circuit(g.area, board.size).pick_circuit(local)
+                        && board.can_pick(tile)
+                    {
+                        g.input.stick = Some(t);
+                        g.input.tile_queue.push_back(tile);
+                    }
+                    return;
+                }
                 if let Some(board) = g.session.circuit_state() {
                     if let Some(tile) = floor::View::circuit(g.area, board.size).pick_circuit(local)
                     {
                         g.start();
                         g.input.stick = Some(t);
                         g.input.cursor = None;
-                        g.input.circuit_turns.push_back(tile);
+                        g.input.tile_queue.push_back(tile);
                     }
                     return;
                 }
@@ -232,6 +249,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 if stick {
                     g.input.stick = Some(t);
                     g.input.next.held = true;
+                }
+                if arena == Arena::SeaTreasure {
+                    return;
                 }
                 if arena == Arena::IceSlalom {
                     g.input.ski_target = Some(ski_target(g.area, local.x));
@@ -288,6 +308,11 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 g.input.stick = None;
                 if g.session.arena == Arena::IceSlalom {
                     g.input.ski_target = Some(ski_target(g.area, local.x));
+                }
+                if g.session.arena == Arena::SeaTreasure
+                    && g.session.treasure_state().is_some_and(|s| s.can_aim)
+                {
+                    g.input.cast_at = Some(floor::View::treasure(g.area).boat_target(local.x));
                 }
                 // Only a live hold is movement on the signal track. A
                 // press AND release between ticks must not trip a red light.
@@ -481,9 +506,17 @@ pub fn step(
         } else {
             0
         };
-        if let Some(board) = g.session.circuit_state() {
-            let n = board.size;
-            let cursor = g.input.cursor.unwrap_or(board.start);
+        let grid = g
+            .session
+            .circuit_state()
+            .map(|b| (b.size, b.start))
+            .or_else(|| {
+                g.session
+                    .pairs_state()
+                    .map(|b| (b.size, b.mask.trailing_zeros() as usize))
+            });
+        if let Some((n, first)) = grid {
+            let cursor = g.input.cursor.unwrap_or(first);
             let dy = i32::from(keys.any_just_pressed([KeyS, ArrowDown]))
                 - i32::from(keys.any_just_pressed([KeyW, ArrowUp]));
             if dy != 0 || side != 0 || keys.just_pressed(Space) {
@@ -493,7 +526,19 @@ pub fn step(
                 g.input.cursor = Some(tile);
                 if keys.just_pressed(Space) {
                     g.start();
-                    g.input.circuit_turns.push_back(tile as u8);
+                    if g.session
+                        .pairs_state()
+                        .is_none_or(|b| b.can_pick(tile as u8))
+                    {
+                        g.input.tile_queue.push_back(tile as u8);
+                    }
+                }
+            }
+        } else if let Some(sea) = g.session.treasure_state() {
+            if side != 0 || keys.just_pressed(Space) {
+                g.start();
+                if sea.can_aim && keys.just_pressed(Space) {
+                    g.input.cast_at = Some(sea.boat);
                 }
             }
         } else if keys.any_just_pressed([Space, KeyW, ArrowUp, ArrowDown, KeyS]) || side != 0 {
@@ -533,7 +578,22 @@ pub(super) fn advance(g: &mut Game, dt: f64) {
         while g.accumulator >= 1. / 60. && g.screen == Screen::Run {
             g.accumulator -= 1. / 60.;
             let mut input = g.input.take();
-            if let Some(s) = g.session.slalom_state() {
+            if let Some(s) = g.session.treasure_state() {
+                let cast = g.input.cast_at.take();
+                let drag = g
+                    .input
+                    .stick
+                    .map(|t| floor::View::treasure(g.area).boat_target(t.at.x));
+                let dx = g.input.keys.x;
+                input = Input {
+                    x: cast
+                        .or(drag)
+                        .unwrap_or_else(|| (s.boat + dx * 0.023).clamp(-1., 1.)),
+                    held: cast.is_none() && (drag.is_some() || dx != 0.),
+                    tap: cast.is_some(),
+                    ..default()
+                };
+            } else if let Some(s) = g.session.slalom_state() {
                 let keys = g.input.keys;
                 let steering = if keys.x != 0. {
                     Some((s.aim + keys.x * 0.05).clamp(-1., 1.))

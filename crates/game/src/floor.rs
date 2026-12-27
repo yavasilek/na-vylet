@@ -61,16 +61,47 @@ impl View {
     // Keep the balloon plane parallel to the screen. The HUD and the hit
     // regions use this same projection, including on asymmetric fold panes.
     pub fn balloons(area: Area) -> Self {
+        Self::front(
+            area,
+            4.12,
+            9.56,
+            7.7,
+            if area.size.x > area.size.y * 1.15 {
+                5.
+            } else {
+                6.
+            },
+        )
+    }
+    pub fn treasure(area: Area) -> Self {
+        Self::front(
+            area,
+            4.,
+            9.8,
+            9.3,
+            if area.size.x > area.size.y * 1.15 {
+                36.
+            } else {
+                24.
+            },
+        )
+    }
+    pub fn boat_target(&self, x: f32) -> f32 {
+        let origin = self.project([0.; 3]).x;
+        let right = self.project([3.6, 0., 0.]).x;
+        ((x - origin) / (right - origin)).clamp(-1., 1.)
+    }
+    fn front(area: Area, y: f32, width: f32, height: f32, offset: f32) -> Self {
         let Vec2 { x: w, y: h } = area.size;
         let wide = w > h * 1.15;
         let center = area.viewport.center();
         let focal = area.viewport.height() * 0.5 / (fov(w / h) * 0.5).tan();
         let half = w * 0.5 - if wide { 202. } else { 8. };
-        let scale = (half / 4.78).min((h - if wide { 88. } else { 264. }) / 7.7);
-        let focus = Vec2::new(w * 0.5, h * 0.5 + if wide { 5. } else { 6. });
+        let scale = (2. * half / width).min((h - if wide { 88. } else { 264. }) / height);
+        let focus = Vec2::new(w * 0.5, h * 0.5 + offset);
         let camera = Transform::from_xyz(
             (center.x - focus.x) / scale,
-            4.12 + (focus.y - center.y) / scale,
+            y + (focus.y - center.y) / scale,
             focal / scale,
         );
         Self {

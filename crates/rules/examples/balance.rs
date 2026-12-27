@@ -16,11 +16,39 @@ impl Controller {
             Self::Idle => "Без ввода",
         }
     }
-    fn input(self, s: &Session, braking: &mut bool) -> Input {
+    fn input(self, s: &Session, braking: &mut bool, known: &mut [Option<u8>; 25]) -> Input {
         if matches!(self, Self::Idle) {
             return Input::default();
         }
         let imperfect = matches!(self, Self::Delayed);
+        if let Some(t) = s.treasure_state() {
+            let miss = imperfect && (s.seed + (t.collected + t.missed) as u64).is_multiple_of(5);
+            let x = if miss { -t.target.signum() } else { t.target };
+            return Input {
+                x,
+                tap: t.can_aim
+                    && !t.blocked
+                    && s.tick.is_multiple_of(if imperfect { 51 } else { 23 }),
+                ..Input::default()
+            };
+        }
+        if let Some(p) = s.pairs_state() {
+            for (k, face) in known.iter_mut().zip(p.cards) {
+                if face.is_some() {
+                    *k = face;
+                }
+            }
+            if !p.ready || !s.tick.is_multiple_of(if imperfect { 39 } else { 18 }) {
+                return Input::default();
+            }
+            if imperfect && p.first.is_none() && (s.seed + p.turns as u64).is_multiple_of(4) {
+                known.fill(None);
+            }
+            return Input {
+                tile: p.next_pick(known),
+                ..Input::default()
+            };
+        }
         if let Some(l) = s.lander_state() {
             if !imperfect || s.tick.is_multiple_of(12) {
                 *braking = l.brake;
@@ -162,8 +190,9 @@ fn simulate(arena: ArenaId) {
                 let mut s = Session::tournament(difficulty, seed, shuffle);
                 assert_eq!(s.arena, arena);
                 let mut braking = false;
+                let mut known = [None; 25];
                 while s.outcome == RoundOutcome::Running {
-                    s.step(controller.input(&s, &mut braking));
+                    s.step(controller.input(&s, &mut braking, &mut known));
                 }
                 let r = &s.runners[0];
                 times.push(r.finish_tick.or(r.out_tick).unwrap());
@@ -227,6 +256,14 @@ fn main() {
     simulate(ArenaId::PowerGrid);
     println!(
         "\nОба контроллера ищут маршрут только по форме трубок и положению контактов. Эталон поворачивает плитку раз в 19 тиков. Неточный контроллер делает ход раз в 47 тиков и раз в шесть ходов выбирает соседнюю по номеру плитку."
+    );
+    simulate(ArenaId::SeaTreasure);
+    println!(
+        "\nЭталон проверяет линию спуска раз в 23 тика. Неточный контроллер делает это раз в 51 тик и на каждой пятой попытке выбирает противоположную сторону."
+    );
+    simulate(ArenaId::FindPairs);
+    println!(
+        "\nКонтроллеры запоминают только открытые картинки. Эталон выбирает карту каждые 18 тиков. Неточный контроллер выбирает каждые 39 тиков и забывает предыдущие картинки раз в четыре попытки."
     );
     println!(
         "\nВремя игрока фиксируется до ускоренного расчёта остальных участников. Прочерк означает отсутствие наблюдений. Эти данные характеризуют программные контроллеры. Для оценки сложности и удобства управления нужны игровые сеансы с людьми на телефоне."

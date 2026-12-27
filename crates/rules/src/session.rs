@@ -27,6 +27,8 @@ enum Course {
     Balloons(balloons::Balloons),
     Lander(lander::Lander),
     Circuit(circuit::Circuit),
+    Treasure(treasure::Treasure),
+    Pairs(pairs::Pairs),
 }
 
 #[derive(Clone, Debug)]
@@ -124,6 +126,8 @@ impl Session {
             ArenaId::BalloonPop => 701 + 2 * variant as u64,
             ArenaId::MoonLanding => 800 + 2 * variant as u64,
             ArenaId::PowerGrid => 801 + 2 * variant as u64,
+            ArenaId::SeaTreasure => 900 + 2 * variant as u64,
+            ArenaId::FindPairs => 901 + 2 * variant as u64,
             _ => 78 + arena as u64 + 8 * variant as u64,
         };
         let round_seed = mix(seed, stream);
@@ -197,6 +201,14 @@ impl Session {
             ArenaId::MoonLanding => (
                 Course::Lander(lander::Lander::new(ctx, &mut runners)),
                 ctx.choose(60, 50),
+            ),
+            ArenaId::SeaTreasure => (
+                Course::Treasure(treasure::Treasure::new(ctx, &mut runners)),
+                ctx.choose(60, 50),
+            ),
+            ArenaId::FindPairs => (
+                Course::Pairs(pairs::Pairs::new(ctx, &mut runners)),
+                ctx.choose(65, 55),
             ),
             ArenaId::PowerGrid => (
                 Course::Circuit(circuit::Circuit::new(ctx, &mut runners)),
@@ -435,6 +447,16 @@ impl Session {
                     track.step(ctx, r, input);
                 }
             }
+            Course::Treasure(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+            Course::Pairs(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
             Course::Circuit(track) => {
                 for r in self.runners.iter_mut().filter(|r| r.active()) {
                     track.step(ctx, r, input);
@@ -596,6 +618,18 @@ impl Session {
         };
         Some(t.state(self.ctx(), &self.runners[0]))
     }
+    pub fn treasure_state(&self) -> Option<TreasureState> {
+        let Course::Treasure(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
+    pub fn pairs_state(&self) -> Option<PairsState> {
+        let Course::Pairs(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
     pub fn circuit_state(&self) -> Option<CircuitState> {
         let Course::Circuit(t) = &self.course else {
             return None;
@@ -674,6 +708,8 @@ impl Session {
             Course::Balloons(t) => t.hint(ctx, r),
             Course::Lander(t) => t.hint(ctx, r),
             Course::Circuit(t) => t.hint(ctx, r),
+            Course::Treasure(t) => t.hint(ctx, r),
+            Course::Pairs(t) => t.hint(ctx, r),
         }
     }
     pub fn parts(&self) -> Vec<Part> {
@@ -702,6 +738,8 @@ impl Session {
             Course::Balloons(t) => t.parts(ctx, r, parts),
             Course::Lander(t) => t.parts(ctx, r, parts),
             Course::Circuit(t) => t.parts(ctx, r, parts),
+            Course::Treasure(t) => t.parts(ctx, r, parts),
+            Course::Pairs(t) => t.parts(ctx, r, parts),
         }
     }
 }
