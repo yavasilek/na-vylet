@@ -54,6 +54,9 @@ fn record(
 ) {
     let i = run.frames;
     run.frames += 1;
+    if i == 0 {
+        g.store.edit().eco = env::var_os("NAVYLET_CAPTURE_ECO").is_some();
+    }
     if time.delta_secs() > 0.48 {
         run.checks.push_str(&format!(
             "frame {i} {:?} gap {:.3} s\n",

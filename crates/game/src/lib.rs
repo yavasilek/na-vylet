@@ -2,6 +2,7 @@
 #[cfg(all(debug_assertions, not(target_os = "android")))]
 mod capture;
 mod control;
+mod economy;
 mod hud;
 mod progress;
 mod sound;
@@ -535,7 +536,14 @@ pub fn run(
         .add_systems(Last, pace_frames)
         .add_systems(
             Update,
-            (control::step, world::draw, hud::draw, sound::play).chain(),
+            (
+                control::step,
+                economy::target,
+                world::draw,
+                hud::draw,
+                sound::play,
+            )
+                .chain(),
         );
     #[cfg(all(debug_assertions, not(target_os = "android")))]
     capture::add(&mut app);

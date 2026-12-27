@@ -24,7 +24,12 @@ fn api(endpoint: &str, extra: &[&str]) -> Result<String> {
     output("gh", &args)
 }
 
-fn check_tag(release: &Release, commit: &str) -> Result<()> {
+pub(crate) fn local_tag(release: &Release) -> Result<String> {
+    require(
+        output("git", &["status", "--porcelain", "--untracked-files=all"])?.is_empty(),
+        "Нужно чистое дерево точного выпуска",
+    )?;
+    let commit = head()?;
     let tag = &release.tag;
     if let Ok(tag_ref) = std::env::var("GITHUB_REF") {
         require(
@@ -41,6 +46,12 @@ fn check_tag(release: &Release, commit: &str) -> Result<()> {
         ],
     )?;
     require(resolved == commit, "Локальный тег не указывает на HEAD")?;
+    Ok(commit)
+}
+
+fn check_tag(release: &Release, commit: &str) -> Result<()> {
+    let tag = &release.tag;
+    require(local_tag(release)? == commit, "Изменился локальный тег")?;
     let remote: Value = serde_json::from_str(&api(&format!("git/ref/tags/{tag}"), &[])?)?;
     let sha = remote["object"]["sha"]
         .as_str()
@@ -179,8 +190,12 @@ fn source(release: &Release) -> Result<String> {
 
 pub(crate) fn preflight(release: &Release) -> Result<String> {
     let commit = source(release)?;
-    check_history(release, &releases()?, None)?;
+    history(release)?;
     Ok(commit)
+}
+
+pub(crate) fn history(release: &Release) -> Result<()> {
+    check_history(release, &releases()?, None)
 }
 
 /// Только эта функция передаёт GitHub команду записи. Профиль исполняется
@@ -194,6 +209,44 @@ fn gated_gh(args: &[&str]) -> Result<()> {
         cfg!(windows) && gate.is_file(),
         "Недоступен обязательный локальный профиль публикации",
     )?;
+    // The owner's outer `prepublish publish` has verified this revision and signed
+    // candidate. Revalidate its receipt, including policy and age, before each write.
+    if std::env::var("PREPUBLISH_ACTIVE").as_deref() == Ok("1") {
+        let gate_dir = gate.parent().ok_or("Нет каталога проверок")?;
+        let registry: Value = serde_json::from_slice(&fs::read(gate_dir.join("projects.json"))?)?;
+        let root = registry["projects"]["na-vylet"]["path"]
+            .as_str()
+            .ok_or("Неизвестный профиль публикации")?;
+        require(
+            fs::canonicalize(root)? == fs::canonicalize(".")?,
+            "Проверена другая рабочая папка",
+        )?;
+        let valid = Command::new("pwsh")
+            .args([
+                "-NoProfile",
+                "-File",
+                path_text(&gate)?,
+                "ensure",
+                "na-vylet",
+            ])
+            .status()?;
+        require(valid.success(), "Требуется полная проверка публикации")?;
+        let receipt: Value = serde_json::from_slice(&fs::read(
+            gate_dir
+                .parent()
+                .ok_or("Нет каталога отчётов")?
+                .join("results/na-vylet/last-pass.json"),
+        )?)?;
+        require(
+            receipt["status"] == "passed"
+                && receipt["publication_ready"] == true
+                && receipt["clean"] == true
+                && receipt["commit"] == head()?,
+            "Нет допуска для текущей ревизии",
+        )?;
+        let result = Command::new("gh").args(args).status()?;
+        return require(result.success(), "GitHub не подтвердил запись");
+    }
     let status = Command::new("pwsh")
         .args([
             "-NoProfile",

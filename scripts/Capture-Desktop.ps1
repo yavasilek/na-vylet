@@ -1,6 +1,6 @@
 #Requires -Version 7.2
 [CmdletBinding()]
-param([string]$Output='dist/screens', [string[]]$Sizes=@('432x960','768x768','940x484'),[string]$Binary)
+param([string]$Output='dist/screens', [string[]]$Sizes=@('432x960','768x768','940x484'),[string]$Binary,[switch]$Economy)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 Push-Location $root
@@ -14,10 +14,11 @@ try {
         $Binary="$target/debug/desktop.exe"
     }
     $exe=(Get-Item -LiteralPath $Binary).FullName
-    foreach($key in @('NAVYLET_CAPTURE','NAVYLET_SIZE','NAVYLET_CARDS','RUST_LOG')){
+    foreach($key in @('NAVYLET_CAPTURE','NAVYLET_SIZE','NAVYLET_CARDS','NAVYLET_CAPTURE_ECO','RUST_LOG')){
         $previous[$key]=[Environment]::GetEnvironmentVariable($key)
     }
     $env:NAVYLET_CARDS=$null
+    $env:NAVYLET_CAPTURE_ECO=if ($Economy) {'1'} else {$null}
     $env:RUST_LOG='warn,bevy_render::renderer=info'
     foreach ($size in $Sizes) {
         if ($size -notmatch '^\d{3,4}x\d{3,4}$') { throw "Неизвестный размер $size" }

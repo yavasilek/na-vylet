@@ -531,7 +531,7 @@ pub fn draw(
     g: Res<Game>,
     mut field: ResMut<Field>,
     assets: RenderAssets,
-    cam: Single<(&mut Transform, &mut Projection, &mut Msaa, &mut Camera), With<Camera3d>>,
+    cam: Single<(&mut Transform, &mut Projection, &mut Msaa), With<Camera3d>>,
     mut objects: Query<&mut Transform, Without<Camera3d>>,
 ) {
     let s = &g.session;
@@ -572,22 +572,7 @@ pub fn draw(
     let want = camera(&g, pos, aspect, &f.parts);
     let snap = f.scene != g.scene || f.view.translation.distance(want.translation) > 4.;
     f.scene = g.scene;
-    let (mut tr, mut projection, mut msaa, mut cam) = cam.into_inner();
-    if cam
-        .viewport
-        .as_ref()
-        .map(|v| (v.physical_position, v.physical_size))
-        != g.area.split
-    {
-        cam.viewport =
-            g.area.split.map(
-                |(physical_position, physical_size)| bevy::camera::Viewport {
-                    physical_position,
-                    physical_size,
-                    ..default()
-                },
-            );
-    }
+    let (mut tr, mut projection, mut msaa) = cam.into_inner();
     let target_msaa = if f.eco { Msaa::Off } else { Msaa::Sample4 };
     if *msaa != target_msaa {
         *msaa = target_msaa;

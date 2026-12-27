@@ -1153,6 +1153,8 @@ mod tests {
     use super::*;
     use bevy::input::touch::TouchPhase::{Canceled, Ended, Moved, Started};
 
+    mod upgrade;
+
     fn isolated() -> (Game, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         let mut game = Game::new(
