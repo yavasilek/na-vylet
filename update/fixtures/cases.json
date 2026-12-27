@@ -1,0 +1,33 @@
+{
+  "description": "Каждый тест заменяет только поля patch в release.example.json. Стадии выполняются последовательно до первого решения. Это локальные данные без реального APK.",
+  "baseline": {
+    "installedCode": 1,
+    "deviceApi": 35,
+    "deviceAbis": ["arm64-v8a"],
+    "expectedTag": "v0.1.1",
+    "assetName": "NaVylet-v0.1.1-arm64-v8a.apk",
+    "assetSize": 50331648,
+    "pinnedSignerSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "cases": [
+    {"id":"valid", "patch":{}, "expected":"offer_download"},
+    {"id":"same", "patch":{"versionCode":1}, "expected":"no_update"},
+    {"id":"old", "baselinePatch":{"installedCode":3}, "patch":{}, "expected":"no_update"},
+    {"id":"new_schema", "patch":{"schemaVersion":2}, "expected":"invalid_schema"},
+    {"id":"beta", "patch":{"channel":"beta"}, "expected":"invalid_schema"},
+    {"id":"package", "patch":{"applicationId":"com.yavasilek.navylet.debug"}, "expected":"invalid_schema"},
+    {"id":"spoof_url", "patch":{"downloadUrl":"https://example.invalid/untrusted.apk"}, "expected":"invalid_schema"},
+    {"id":"traversal", "patch":{"apkName":"../file.apk"}, "expected":"invalid_schema"},
+    {"id":"zero_size", "patch":{"sizeBytes":0}, "expected":"invalid_schema"},
+    {"id":"oversize", "patch":{"sizeBytes":536870913}, "expected":"invalid_schema"},
+    {"id":"sha", "patch":{"sha256":"abc"}, "expected":"invalid_schema"},
+    {"id":"zero_code", "patch":{"versionCode":0}, "expected":"invalid_schema"},
+    {"id":"release_tag", "baselinePatch":{"expectedTag":"v0.1.2"}, "patch":{}, "expected":"metadata_mismatch"},
+    {"id":"version_name", "patch":{"versionName":"0.1.2"}, "expected":"metadata_mismatch"},
+    {"id":"apk_name", "patch":{"apkName":"NaVylet-v0.1.2-arm64-v8a.apk"}, "expected":"metadata_mismatch"},
+    {"id":"assets_size", "patch":{"sizeBytes":50000000}, "expected":"metadata_mismatch"},
+    {"id":"unsupported_api", "patch":{"minSdk":36}, "expected":"incompatible_device"},
+    {"id":"unsupported_abi", "baselinePatch":{"deviceAbis":["x86_64"]}, "patch":{}, "expected":"incompatible_device"},
+    {"id":"unexpected_certificate", "patch":{"signerSha256":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"}, "expected":"signer_mismatch"}
+  ]
+}

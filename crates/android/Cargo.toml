@@ -1,0 +1,28 @@
+[package]
+name = "game_android"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["lib", "cdylib"]
+
+[features]
+dev = ["updater/dev"]
+e2e = ["game/e2e", "updater/e2e"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+bevy = { workspace = true, features = ["android-game-activity"] }
+game = { path = "../game" }
+jni = "0.22.4"
+serde_json = "1"
+updater = { path = "../updater" }
+
+[dev-dependencies]
+jni = "0.22.4"
+serde_json = "1"
+updater = { path = "../updater" }
+
+[[example]]
+name = "jni_probe"
+crate-type = ["cdylib"]

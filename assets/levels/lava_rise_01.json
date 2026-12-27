@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "id": "lava_rise_01",
+  "mode_id": "lava_rise",
+  "title_ru": "Лава наступает",
+  "tick_hz": 60,
+  "track": {
+    "start_flat_m": 4.0,
+    "ramp_m": 12.0,
+    "landing_m": 4.0,
+    "rise_per_ramp_m": 2.4,
+    "center_x_m": [0.0, 0.0, 2.0, -1.0, 2.0, 0.0],
+    "width_m": 4.8,
+    "barrier_height_m": 1.55,
+    "finish_s_m": 84.0,
+    "checkpoints_s_m": [0.0, 34.0, 66.0],
+    "barriers": [
+      {"s_m": 42.0, "thickness_m": 1.0, "blocked_d_m": [-2.4, 0.05], "safe_d_m": 1.2},
+      {"s_m": 58.0, "thickness_m": 1.0, "blocked_d_m": [-0.05, 2.4], "safe_d_m": -1.2},
+      {"s_m": 74.0, "thickness_m": 1.0, "blocked_d_m": [-2.4, 0.05], "safe_d_m": 1.2}
+    ],
+    "assist_approach_m": 6.0,
+    "assist_plateau_half_m": 1.0
+  },
+  "runner": {
+    "radius_m": 0.28,
+    "max_lateral_mps": 3.0,
+    "max_forward_mps": 2.6,
+    "start_ramp_s": 0.20
+  },
+  "lava": {
+    "initial_y_m": -1.0,
+    "warning_seconds": 3,
+    "contact_ticks": 24
+  },
+  "presets": {
+    "rookie": {
+      "round_seconds": 80, "lava_starts_s": 8, "lava_mps": 0.17,
+      "assisted_forward_mps": 2.3, "auto_route": true, "edge_guard": true,
+      "tournament_rescues": 1, "rescue_delay_s": 1.0, "bot_speed_ratio": [0.63, 0.89]
+    },
+    "pro": {
+      "round_seconds": 60, "lava_starts_s": 5, "lava_mps": 0.235,
+      "assisted_forward_mps": null, "auto_route": false, "edge_guard": false,
+      "tournament_rescues": 0, "rescue_delay_s": 0.0, "bot_speed_ratio": [0.72, 1.0]
+    }
+  },
+  "tournament": {
+    "start_count": 12, "qualifier_caps": [8, 4, 1],
+    "fixed_playlist": ["lava_rise", "memory_bridge", "sweep_final"]
+  }
+}

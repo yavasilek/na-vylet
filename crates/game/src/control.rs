@@ -1,0 +1,358 @@
+use super::*;
+use bevy::{
+    input::{
+        mouse::{MouseScrollUnit, MouseWheel},
+        touch::{TouchInput, TouchPhase},
+    },
+    window::{AppLifecycle, WindowFocused},
+};
+#[derive(Clone, Copy)]
+pub struct Area {
+    pub size: Vec2,
+    pub origin: Vec2,
+    pub scale: f32,
+    pub split: Option<(UVec2, UVec2)>,
+}
+impl Default for Area {
+    fn default() -> Self {
+        Self {
+            size: Vec2::new(410., 800.),
+            origin: Vec2::ZERO,
+            scale: 1.,
+            split: None,
+        }
+    }
+}
+impl Area {
+    fn fit(window: &Window, insets: [u32; 4]) -> Self {
+        let [l, t, r, b] = insets.map(|x| x as f32 / window.scale_factor());
+        let size = Vec2::new(window.width() - l - r, window.height() - t - b).max(Vec2::ONE);
+        let scale = if size.x > size.y * 1.15 {
+            (size.x / 790.).min(size.y / 416.)
+        } else {
+            (size.x / 410.).min(size.y / 744.)
+        }
+        .clamp(0.28, 2.);
+        let split = if l.max(r) > window.width() / 3. || t.max(b) > window.height() / 3. {
+            let start = UVec2::new(insets[0], insets[1]);
+            let pixels = UVec2::new(window.physical_width(), window.physical_height());
+            let bounds = pixels.saturating_sub(UVec2::new(insets[2], insets[3]));
+            (bounds.x > start.x && bounds.y > start.y).then(|| (start, bounds - start))
+        } else {
+            None
+        };
+        Self {
+            size: size / scale,
+            origin: Vec2::new(l, t),
+            scale,
+            split,
+        }
+    }
+    fn local(&self, p: Vec2) -> Vec2 {
+        (p - self.origin) / self.scale
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct Touch {
+    pub id: u64,
+    pub start: Vec2,
+    pub at: Vec2,
+    pub action: Option<Act>,
+    pub moved: bool,
+    pub since: f32,
+}
+#[derive(Default)]
+pub struct Controls {
+    pub stick: Option<Touch>,
+    pub press: Option<Touch>,
+    pub next: Input,
+    pub hint_until: f32,
+    pub keys: Vec2,
+    pub space: bool,
+}
+fn dead(v: Vec2) -> Vec2 {
+    let len = v.length();
+    if len <= 0.12 {
+        Vec2::ZERO
+    } else {
+        v.normalize() * ((len - 0.12) / 0.88).min(1.)
+    }
+}
+impl Controls {
+    pub fn axes(&self) -> Vec2 {
+        if self.keys != Vec2::ZERO {
+            return self.keys;
+        }
+        if let Some(t) = self.stick {
+            let d = (t.at - t.start) / 62.;
+            return dead(Vec2::new(d.x, -d.y));
+        }
+        Vec2::ZERO
+    }
+    pub(super) fn take(&mut self) -> Input {
+        let axes = self.axes();
+        let mut i = std::mem::take(&mut self.next);
+        i.held |= self.stick.is_some() || self.space || self.keys != Vec2::ZERO;
+        i.x = axes.x;
+        i.forward = axes.y;
+        i
+    }
+}
+pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: TouchPhase) {
+    let local = g.area.local(point);
+    let zone = ui.hit(local);
+    match phase {
+        TouchPhase::Started => {
+            let t = Touch {
+                id,
+                start: local,
+                at: local,
+                action: zone,
+                moved: false,
+                since: g.clock,
+            };
+            if let Some(a) = zone {
+                if matches!(a, Act::Jump | Act::Preview) {
+                    g.start();
+                    g.act(a);
+                } else if g.input.press.is_none() {
+                    g.input.press = Some(t);
+                }
+            } else if matches!(g.screen, Screen::Ready | Screen::Run) {
+                let arena = g.session.arena;
+                let stick = matches!(
+                    arena,
+                    Arena::LavaRise
+                        | Arena::ChaseMaze
+                        | Arena::SymbolFloor
+                        | Arena::StopGo
+                        | Arena::Pentasprint
+                );
+                if arena == Arena::LavaRise && local.y < g.area.size.y * 0.45 {
+                    g.input.hint_until = g.clock + 1.;
+                    return;
+                }
+                if g.input.stick.is_some() && stick {
+                    return;
+                }
+                g.start();
+                if stick {
+                    g.input.stick = Some(t);
+                    g.input.next.held = true;
+                }
+                g.input.next.tap = true;
+                g.input.next.side = if local.x < g.area.size.x * 0.5 { -1 } else { 1 };
+            } else if g.screen == Screen::Home && g.input.press.is_none() {
+                g.input.press = Some(t);
+            }
+        }
+        TouchPhase::Moved => {
+            if let Some(t) = g.input.stick.as_mut().filter(|t| t.id == id) {
+                t.at = local;
+            }
+            if let Some(t) = g.input.press.as_mut().filter(|t| t.id == id) {
+                t.moved |= t.start.distance(local) > 10.;
+                if t.moved && g.screen == Screen::Home {
+                    g.scroll = (g.scroll + t.at.y - local.y).clamp(0., ui.max_scroll);
+                }
+                t.at = local;
+            }
+        }
+        TouchPhase::Ended => {
+            if g.input.stick.is_some_and(|t| t.id == id) {
+                g.input.stick = None;
+            }
+            if g.input.press.is_some_and(|t| t.id == id) {
+                let t = g.input.press.take().unwrap();
+                if !t.moved
+                    && t.action == zone
+                    && let Some(a) = zone
+                    && a != Act::Parents
+                {
+                    g.act(a);
+                }
+            }
+        }
+        TouchPhase::Canceled => {
+            g.input = default();
+            g.pause();
+        }
+    }
+}
+pub(super) fn parents_held(g: &Game) -> bool {
+    g.input
+        .press
+        .is_some_and(|t| t.action == Some(Act::Parents) && !t.moved && g.clock - t.since >= 2.)
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+pub struct Events<'w, 's> {
+    touch: MessageReader<'w, 's, TouchInput>,
+    wheel: MessageReader<'w, 's, MouseWheel>,
+    focus: MessageReader<'w, 's, WindowFocused>,
+    lifecycle: MessageReader<'w, 's, AppLifecycle>,
+    keys: Res<'w, ButtonInput<KeyCode>>,
+    logical: Res<'w, ButtonInput<bevy::input::keyboard::Key>>,
+    mouse: Res<'w, ButtonInput<MouseButton>>,
+    exit: MessageWriter<'w, AppExit>,
+}
+pub fn step(
+    mut g: ResMut<Game>,
+    time: Res<Time<Real>>,
+    window: Single<&Window>,
+    ui: Res<hud::Hud>,
+    mut ev: Events,
+    mut suspended: Local<bool>,
+) {
+    let g = &mut *g;
+    let (back, insets) = g.system.map(|f| f()).unwrap_or_default();
+    g.area = Area::fit(&window, insets);
+    let dt = time.delta_secs_f64();
+    let mut stop = dt > 0.48;
+    for e in ev.lifecycle.read() {
+        match e {
+            AppLifecycle::Suspended | AppLifecycle::WillSuspend => {
+                *suspended = true;
+                stop = true;
+                g.updater.leave();
+            }
+            AppLifecycle::Running | AppLifecycle::WillResume => {
+                *suspended = false;
+                g.updater.resume();
+            }
+            _ => {}
+        }
+    }
+    for e in ev.focus.read() {
+        if !e.focused {
+            stop = true;
+            g.updater.leave();
+        } else {
+            g.updater.resume();
+        }
+    }
+    g.updater.poll();
+    g.dt = dt.min(0.1) as f32;
+    g.clock += g.dt;
+    g.elapsed += g.dt;
+    if stop || *suspended {
+        g.pause();
+        g.input = default();
+        ev.touch.clear();
+        ev.wheel.clear();
+        return;
+    }
+    let keys = &ev.keys;
+    use KeyCode::*;
+    if back
+        || keys.just_pressed(Escape)
+        || keys.just_pressed(BrowserBack)
+        || ev
+            .logical
+            .just_pressed(bevy::input::keyboard::Key::BrowserBack)
+    {
+        g.back();
+        return;
+    }
+    if g.exit {
+        ev.exit.write(AppExit::Success);
+        return;
+    }
+    let scene = g.scene;
+    for e in ev.touch.read() {
+        if g.scene == scene {
+            pointer(g, &ui, e.id, e.position, e.phase);
+        }
+    }
+    if cfg!(not(target_os = "android")) && g.scene == scene {
+        if let Some(pos) = window.cursor_position() {
+            let id = u64::MAX;
+            if ev.mouse.just_pressed(MouseButton::Left) {
+                pointer(g, &ui, id, pos, TouchPhase::Started);
+            }
+            if ev.mouse.pressed(MouseButton::Left) {
+                pointer(g, &ui, id, pos, TouchPhase::Moved);
+            }
+            if ev.mouse.just_released(MouseButton::Left) {
+                pointer(g, &ui, id, pos, TouchPhase::Ended);
+            }
+        } else if ev.mouse.just_released(MouseButton::Left) {
+            g.input = default();
+        }
+        for e in ev.wheel.read() {
+            if g.screen == Screen::Home {
+                let dy = if e.unit == MouseScrollUnit::Line {
+                    e.y * 56.
+                } else {
+                    e.y / g.area.scale
+                };
+                g.scroll = (g.scroll - dy).clamp(0., ui.max_scroll);
+            }
+        }
+    }
+    if parents_held(g) {
+        g.act(Act::Parents);
+        return;
+    }
+    if scene != g.scene {
+        return;
+    }
+    if keys.just_pressed(Enter) {
+        match g.screen {
+            Screen::Home => g.race(),
+            Screen::Pause => g.act(Act::Resume),
+            Screen::Result if stage() >= 3 && g.session.next_arena().is_some() => g.act(Act::Next),
+            Screen::Result => g.act(Act::Repeat),
+            _ => {}
+        }
+    }
+    if matches!(g.screen, Screen::Ready | Screen::Run) {
+        let axis = |a, b| i32::from(keys.pressed(a) || keys.pressed(b)) as f32;
+        let x = axis(KeyD, ArrowRight) - axis(KeyA, ArrowLeft);
+        let y = axis(KeyW, ArrowUp) - axis(KeyS, ArrowDown);
+        let side = if keys.any_just_pressed([KeyA, ArrowLeft]) {
+            -1
+        } else if keys.any_just_pressed([KeyD, ArrowRight]) {
+            1
+        } else {
+            0
+        };
+        if keys.any_just_pressed([Space, KeyW, ArrowUp, ArrowDown, KeyS]) || side != 0 {
+            g.start();
+            if keys.just_pressed(Space) || side != 0 {
+                g.input.next.tap = true;
+                g.input.next.side = side;
+            }
+        }
+        g.input.space = keys.pressed(Space);
+        g.input.keys = Vec2::new(x, y);
+    }
+    advance(g, dt);
+}
+pub(super) fn advance(g: &mut Game, dt: f64) {
+    if g.screen == Screen::Run {
+        g.accumulator += dt;
+        while g.accumulator >= 1. / 60. && g.screen == Screen::Run {
+            g.accumulator -= 1. / 60.;
+            let input = g.input.take();
+            g.tick(input);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn radial_dead_zone_and_single_consumption() {
+        assert_eq!(dead(Vec2::new(0.08, 0.08)), Vec2::ZERO);
+        assert_eq!(dead(Vec2::new(0., 3.)), Vec2::Y);
+        let mut c = Controls::default();
+        c.next.tap = true;
+        c.next.held = true;
+        c.next.side = -1;
+        assert!(c.take().tap);
+        assert_eq!(c.take(), Input::default());
+    }
+}

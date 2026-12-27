@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NaVylet release.json v1",
+  "description": "Один стабильный выпуск и один подписанный самостоятельный APK для arm64-v8a. Межполевые проверки определены в разделе 11 ТЗ.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "channel", "tag", "versionName", "versionCode", "applicationId",
+    "minSdk", "abi", "apkName", "sizeBytes", "sha256", "signerSha256", "commit", "notesRu"
+  ],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "channel": {"const": "stable"},
+    "tag": {"type": "string", "maxLength": 33, "pattern": "^v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$"},
+    "versionName": {"type": "string", "maxLength": 32, "pattern": "^(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)$"},
+    "versionCode": {"type": "integer", "minimum": 1, "maximum": 2100000000},
+    "applicationId": {"const": "com.yavasilek.navylet"},
+    "minSdk": {"type": "integer", "minimum": 26, "maximum": 1000},
+    "abi": {"const": "arm64-v8a"},
+    "apkName": {"type": "string", "maxLength": 80, "pattern": "^NaVylet-v(0|[1-9][0-9]*)[.](0|[1-9][0-9]*)[.](0|[1-9][0-9]*)-arm64-v8a[.]apk$"},
+    "sizeBytes": {"type": "integer", "minimum": 1, "maximum": 536870912},
+    "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$", "minLength": 64, "maxLength": 64},
+    "signerSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$", "minLength": 64, "maxLength": 64},
+    "commit": {"type": "string", "minLength": 40, "maxLength": 40, "pattern": "^[a-f0-9]{40}$"},
+    "notesRu": {"type": "array", "minItems": 1, "maxItems": 5, "items": {"type": "string", "minLength": 1, "maxLength": 180, "pattern": "^[^\\u0000-\\u001f\\u007f]+$"}}
+  }
+}

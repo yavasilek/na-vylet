@@ -1,0 +1,363 @@
+//! Детерминированные раунды без рендера, часов и файловой системы.
+//! До старта и во время паузы вызывающий код не вызывает Session::step.
+use serde::{Deserialize, Serialize};
+
+pub const HZ: u32 = 60;
+pub const PLAYER: u8 = 17;
+pub const RULES_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Difficulty {
+    Rookie,
+    Pro,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayKind {
+    Tournament,
+    Training,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RoundOutcome {
+    Running,
+    Qualified,
+    Champion,
+    Completed,
+    Lost(LossReason),
+    Nobody,
+    Rematch,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LossReason {
+    Lava,
+    Fall,
+    Timeout,
+    Places,
+    Glass,
+    Beam,
+    Red,
+    Rope,
+    Wave,
+    Tile,
+    Wall,
+    Accuracy,
+}
+
+impl LossReason {
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Lava => "Лава догнала",
+            Self::Fall => "За краем трассы",
+            Self::Timeout => "Время вышло",
+            Self::Places => "Места закончились",
+            Self::Glass => "Хрупкая плита",
+            Self::Beam => "Задело балкой",
+            Self::Red => "На красный нельзя",
+            Self::Rope => "Задело тросом",
+            Self::Wave => "Волна догнала",
+            Self::Tile => "Другая фигура",
+            Self::Wall => "Врезались в стену",
+            Self::Accuracy => "Чуть точнее прыгай",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ArenaId {
+    LavaRise,
+    MemoryBridge,
+    SweepFinal,
+    StopGo,
+    RopeRun,
+    ChaseMaze,
+    SymbolFloor,
+    Pentasprint,
+}
+
+pub const ARENAS: [ArenaId; 8] = ArenaId::ALL;
+impl ArenaId {
+    pub const ALL: [Self; 8] = [
+        Self::LavaRise,
+        Self::MemoryBridge,
+        Self::SweepFinal,
+        Self::StopGo,
+        Self::RopeRun,
+        Self::ChaseMaze,
+        Self::SymbolFloor,
+        Self::Pentasprint,
+    ];
+    pub fn title(self) -> &'static str {
+        [
+            "Лава наступает",
+            "Хрупкий мост",
+            "Последний круг",
+            "Стоп-сигнал",
+            "Над пропастью",
+            "Лабиринт погони",
+            "Исчезающие плиты",
+            "Пять испытаний",
+        ][self as usize]
+    }
+    pub fn id(self) -> &'static str {
+        [
+            "lava_rise",
+            "memory_bridge",
+            "sweep_final",
+            "stop_go",
+            "rope_run",
+            "chase_maze",
+            "symbol_floor",
+            "pentasprint",
+        ][self as usize]
+    }
+    pub fn variants(self) -> [&'static str; 3] {
+        [
+            ["Подъём", "Отражение", "Ворота"],
+            ["Пары", "По одному", "Переменный ритм"],
+            ["Одна балка", "Разворот", "Две балки"],
+            ["Ровный темп", "Короткий свет", "Смена ритма"],
+            ["Ровный ритм", "Двойки", "Высота"],
+            ["Квадрат", "Кольца", "Два выхода"],
+            ["Один знак", "Два знака", "Серия"],
+            ["Стена первой", "Прыжок первым", "Плита первой"],
+        ][self as usize]
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Input {
+    pub held: bool,
+    pub x: f32,
+    pub forward: f32,
+    pub tap: bool,
+    pub side: i8,
+    pub preview: bool,
+}
+/// Box in world coordinates. Disc is a vertical cylinder, yaw is a Y rotation
+/// in radians. The lava runway and lava plane are separate (track/lava_y).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Part {
+    pub kind: PartKind,
+    pub center: [f32; 3],
+    pub size: [f32; 3],
+    pub yaw: f32,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PartKind {
+    Floor,
+    Edge,
+    Finish,
+    Wall,
+    Glass,
+    Safe,
+    Crack,
+    Disc,
+    Beam,
+    Rope,
+    Red,
+    Green,
+    Warning,
+    MazeWall,
+    Wave,
+    Symbol(u8),
+    Guide,
+}
+
+mod bridge;
+mod floor;
+mod ghost;
+pub use ghost::Ghost;
+mod jump;
+mod lava;
+mod maze;
+mod penta;
+mod session;
+mod signal;
+pub use session::Session;
+
+pub const AXIS_RADIUS: f32 = 0.28;
+const DT: f32 = 1.0 / HZ as f32;
+const NUMBERS: [u8; 12] = [PLAYER, 7, 24, 81, 12, 33, 95, 41, 5, 62, 28, 53];
+
+#[derive(Debug, Clone, Default)]
+pub struct Runner {
+    pub id: u8,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub ground: f32,
+    pub s: f32,
+    pub d: f32,
+    pub alive: bool,
+    pub finished: bool,
+    pub finish_tick: Option<u32>,
+    pub lost: Option<LossReason>,
+    pub out_tick: Option<u32>,
+    pub shields: u8,
+    pub rescue_ticks: u32,
+    // Fraction of the final tick of a crossing. The seed only resolves exact ties.
+    finish_fraction: f32,
+    start_order: u64,
+    brain: Bot,
+    run: lava::Motion,
+    bridge: bridge::Motion,
+    jump: jump::Motion,
+    red: signal::Motion,
+    maze: maze::Motion,
+    floor: floor::Motion,
+    penta: penta::Motion,
+}
+impl Runner {
+    fn new(id: u8, ctx: Context) -> Self {
+        Self {
+            id,
+            alive: true,
+            shields: u8::from(ctx.rookie),
+            start_order: mix(ctx.seed, 1000 + id as u64),
+            brain: Bot::new(id, ctx),
+            ..Self::default()
+        }
+    }
+    pub fn active(&self) -> bool {
+        self.alive && !self.finished
+    }
+    fn player(&self) -> bool {
+        self.id == PLAYER
+    }
+    fn lose(&mut self, tick: u32, reason: LossReason) {
+        if self.active() {
+            self.alive = false;
+            self.lost = Some(reason);
+            self.out_tick = Some(tick);
+        }
+    }
+    fn shield(&mut self) -> bool {
+        if self.shields == 0 {
+            return false;
+        }
+        self.shields -= 1;
+        true
+    }
+    // Free practice may recharge repeatedly, but standing still never pays
+    // for an automatic win in a reaction or memory challenge.
+    fn recharge(&mut self, ctx: Context) {
+        if ctx.free {
+            self.shields = 1;
+        }
+    }
+    fn finish(&mut self, tick: u32, fraction: f32) {
+        self.finished = true;
+        self.finish_tick = Some(tick);
+        self.finish_fraction = fraction.clamp(0., 1.);
+    }
+    fn crossing(&mut self, tick: u32, before: f32, line: f32) {
+        if self.alive && self.s >= line && self.s > before {
+            self.finish(tick, (line - before) / (self.s - before));
+            self.s = line;
+            self.z = -line;
+        }
+    }
+    fn line_pose(&mut self) {
+        self.x = self.d;
+        self.z = -self.s;
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Context {
+    seed: u64,
+    variant: u8,
+    rookie: bool,
+    tick: u32,
+    free: bool,
+    help: bool,
+}
+impl Context {
+    fn choose<T>(self, rookie: T, pro: T) -> T {
+        if self.rookie { rookie } else { pro }
+    }
+    fn warning(self, base: u32) -> u32 {
+        if self.help {
+            (base * 5).div_ceil(4)
+        } else {
+            base
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Bot {
+    seed: u64,
+    reaction: u32,
+    side: f32,
+    skill: f32,
+    error: f32,
+    goal: f32,
+}
+impl Bot {
+    fn new(id: u8, ctx: Context) -> Self {
+        let seed = mix(ctx.seed, 2000 + id as u64);
+        let group = match NUMBERS.iter().position(|&i| i == id) {
+            Some(1..=3) => 2.,
+            Some(4..=8) => 1.,
+            _ => 0.,
+        };
+        let skill = (group + unit(seed, 0)) / 3.;
+        Self {
+            seed,
+            reaction: ctx.choose(21, 11) + (unit(seed, 1) * ctx.choose(30., 22.)).round() as u32,
+            side: unit(seed, 2) * 2. - 1.,
+            skill,
+            error: ctx.choose(0.10, 0.045) + (1. - skill) * ctx.choose(0.12, 0.09),
+            goal: 0.,
+        }
+    }
+    fn wrong(&self, key: u32) -> bool {
+        unit(self.seed, 100 + key as u64) < self.error
+    }
+}
+// SplitMix64 counter streams. A visual frame or skipped bot never consumes arena RNG.
+fn mix(seed: u64, key: u64) -> u64 {
+    let mut n = seed.wrapping_add((key.wrapping_add(1)).wrapping_mul(0x9e3779b97f4a7c15));
+    n = (n ^ (n >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    n = (n ^ (n >> 27)).wrapping_mul(0x94d049bb133111eb);
+    n ^ (n >> 31)
+}
+fn unit(seed: u64, key: u64) -> f32 {
+    (mix(seed, key) >> 40) as f32 / 16777216.
+}
+fn approach(value: f32, target: f32, step: f32) -> f32 {
+    value + (target - value).clamp(-step, step)
+}
+fn smooth(x: f32) -> f32 {
+    let u = x.clamp(0., 1.);
+    u * u * (3. - 2. * u)
+}
+fn stick(input: Input) -> (f32, f32) {
+    if !input.held {
+        return (0., 0.);
+    }
+    let norm = input.x.hypot(input.forward).max(1.);
+    (input.x / norm, input.forward / norm)
+}
+impl Part {
+    fn new(kind: PartKind, center: [f32; 3], size: [f32; 3]) -> Self {
+        Self {
+            kind,
+            center,
+            size,
+            yaw: 0.,
+        }
+    }
+    fn floor(x: f32, z: f32, w: f32, d: f32) -> Self {
+        Self::new(PartKind::Floor, [x, -0.2, z], [w, 0.4, d])
+    }
+    fn finish(s: f32, w: f32) -> Self {
+        Self::new(PartKind::Finish, [0., 0.02, -s], [w, 0.04, 0.24])
+    }
+}

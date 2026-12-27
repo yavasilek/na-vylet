@@ -1,0 +1,618 @@
+use super::*;
+
+const JUMP: u32 = 36;
+const APEX: u32 = 18;
+const RADIUS: f32 = 3.5;
+const SPEED: f32 = 3.;
+const HIT_RADIUS: f32 = AXIS_RADIUS + 0.09;
+const BOOST_SPEED: f32 = 0.36;
+const BOOST_TICKS: u32 = 30;
+#[derive(Debug, Clone, Default)]
+pub(super) struct Motion {
+    start: Option<u32>,
+    ready: u32,
+    queue: Option<u32>,
+    deferred: Option<u32>,
+    angle: f32,
+    inside: bool,
+    absorbed: bool,
+    passages: u32,
+    score: u32,
+    pending: Option<u32>,
+    count: u32,
+    rope: usize,
+    boost: u32,
+}
+fn height(ticks: u32) -> f32 {
+    if ticks >= JUMP {
+        return 0.;
+    }
+    let t = ticks as f32 * DT;
+    (5.4 * t - 9. * t * t).max(0.)
+}
+// The vertical trajectory is concave. The limiting clearance over a swept
+// interval is at one of its endpoints, not necessarily at the end of a tick.
+fn clearance(ctx: Context, r: &Runner, enter: f32, leave: f32) -> f32 {
+    let old = r
+        .jump
+        .start
+        .map_or(0., |t| height(ctx.tick.saturating_sub(t + 1)));
+    let sample = |fraction: f32| old + (r.y - r.ground - old) * fraction.clamp(0., 1.);
+    sample(enter).min(sample(leave))
+}
+pub(super) fn control(ctx: Context, r: &mut Runner, tap: bool, eta: f32) {
+    let j = &mut r.jump;
+    if tap && ctx.tick + ctx.choose(9, 6) >= j.ready && j.deferred.is_none() {
+        j.queue = Some(ctx.tick + ctx.choose(9, 6));
+    }
+    if ctx.tick >= j.ready && j.queue.take().is_some_and(|until| until >= ctx.tick) {
+        // Limit correction to seven ticks (116.7 ms). It cannot trigger a jump
+        // without a real tap or advance the world while waiting for the apex.
+        let delay = if ctx.rookie && eta > APEX as f32 && eta <= 32. {
+            (eta as u32 - APEX).min(7)
+        } else {
+            0
+        };
+        j.deferred = Some(ctx.tick + delay);
+    }
+    if j.deferred == Some(ctx.tick) {
+        j.start = Some(ctx.tick);
+        j.ready = ctx.tick + JUMP + ctx.choose(8, 11);
+        j.deferred = None;
+    }
+    r.y = r.ground + j.start.map_or(0., |t| height(ctx.tick - t));
+}
+fn bot_jump(ctx: Context, r: &Runner, eta: f32, index: u32) -> bool {
+    let error = if r.brain.wrong(index) {
+        16.
+    } else {
+        (unit(r.brain.seed, 800 + index as u64) - 0.5) * ctx.choose(15., 12.)
+    };
+    eta <= (APEX as f32 + error) && eta >= 0. && ctx.tick >= r.jump.ready
+}
+#[derive(Debug, Clone)]
+pub(super) struct Sweep {
+    angle: f32,
+    spacing: f32,
+    reversed: bool,
+    resume: u32,
+    speed: f32,
+    series: u32,
+    forced: bool,
+}
+impl Sweep {
+    pub fn new(ctx: Context, runners: &mut [Runner]) -> Self {
+        let gap = 360. / runners.len() as f32;
+        for (i, r) in runners.iter_mut().enumerate() {
+            r.jump.angle = 90. + gap * i as f32;
+            let (s, c) = r.jump.angle.to_radians().sin_cos();
+            r.x = RADIUS * c;
+            r.z = RADIUS * s;
+        }
+        let spacing = if ctx.variant == 2 { 180. } else { 360. };
+        Self {
+            angle: 90. - gap.min(spacing) * 0.5,
+            spacing,
+            reversed: false,
+            resume: 2 * HZ,
+            speed: ctx.choose(70., 95.),
+            series: 0,
+            forced: false,
+        }
+    }
+    pub fn tiebreak(&mut self, runners: &mut [Runner]) {
+        self.series = 1;
+        self.forced = true;
+        for r in runners {
+            r.shields = 0;
+        }
+    }
+    fn rotation(&self, ctx: Context) -> f32 {
+        let max = if self.spacing == 180. {
+            ctx.choose(125., 145.)
+        } else {
+            ctx.choose(145., 185.)
+        };
+        let speed = ctx.choose(70., 95.) + (ctx.tick / (8 * HZ)) as f32 * ctx.choose(12., 18.);
+        speed.min(max)
+    }
+    fn eta(&self, ctx: Context, r: &Runner) -> f32 {
+        let distance = ((r.jump.angle - self.angle) * self.speed.signum()).rem_euclid(self.spacing);
+        self.resume.saturating_sub(ctx.tick) as f32 + distance / self.speed.abs() * HZ as f32
+    }
+    fn assess(&self, ctx: Context, r: &mut Runner, next: f32) {
+        let width = ((AXIS_RADIUS + 0.15) / RADIUS).asin().to_degrees();
+        let span = (next - self.angle).abs();
+        if span == 0. {
+            return;
+        }
+        let dist = ((r.jump.angle - self.angle) * self.speed.signum() + self.spacing * 0.5)
+            .rem_euclid(self.spacing)
+            - self.spacing * 0.5;
+        if dist < -width || dist > span + width {
+            if r.jump.inside && !r.jump.absorbed {
+                r.recharge(ctx);
+            }
+            if let Some(error) = r.jump.pending.take() {
+                r.jump.score += if r.jump.absorbed { JUMP * 1000 } else { error };
+                r.jump.count += 1;
+            }
+            r.jump.inside = false;
+            r.jump.absorbed = false;
+            return;
+        }
+        // Check the whole swept interval including a crossing of zero degrees.
+        // The minimum of the concave flight arc lies at one of the endpoints.
+        if !r.jump.absorbed
+            && clearance(ctx, r, (dist - width) / span, (dist + width) / span) <= 0.36
+        {
+            if r.shield() {
+                r.jump.absorbed = true;
+            } else {
+                r.lose(ctx.tick, LossReason::Beam);
+                return;
+            }
+        }
+        if dist > 0. && dist <= span {
+            r.jump.passages += 1;
+            if self.series > 0 && r.jump.count < self.series {
+                let apex = r.jump.start.map_or(0., |t| (t + APEX) as f32);
+                let center = ctx.tick as f32 - 1. + dist / span;
+                r.jump.pending = Some(((center - apex).abs() * 1000.).round() as u32);
+            }
+        }
+        r.jump.inside = true;
+    }
+    pub fn step(
+        &mut self,
+        ctx: Context,
+        runners: &mut [Runner],
+        input: Input,
+        qualified: &mut Vec<u8>,
+        training: bool,
+    ) -> RoundOutcome {
+        if ctx.variant == 1
+            && !self.reversed
+            && ctx.tick >= 16 * HZ
+            && runners
+                .iter()
+                .filter(|r| r.active())
+                .all(|r| !r.jump.inside && self.eta(ctx, r) > 6.)
+        {
+            self.reversed = true;
+            self.resume = ctx.tick + HZ;
+        }
+        self.speed = if self.reversed {
+            -self.rotation(ctx)
+        } else {
+            self.rotation(ctx)
+        };
+        if ctx.tick >= 45 * HZ && self.series == 0 {
+            self.series = 3;
+        }
+        let next = if ctx.tick <= self.resume {
+            self.angle
+        } else {
+            self.angle + self.speed * DT
+        };
+        let mut before = [0_u8; 4];
+        let mut n = 0;
+        for r in runners.iter_mut().filter(|r| r.active()) {
+            before[n] = r.id;
+            n += 1;
+            let eta = self.eta(ctx, r);
+            let tap = if r.player() {
+                input.tap
+            } else {
+                bot_jump(ctx, r, eta, r.jump.passages)
+            };
+            control(ctx, r, tap, eta);
+            self.assess(ctx, r, next);
+        }
+        self.angle = next;
+        if training {
+            if let Some(reason) = runners[0].lost {
+                return RoundOutcome::Lost(reason);
+            }
+            if ctx.tick >= 30 * HZ {
+                runners[0].finish(ctx.tick, 1.);
+                qualified.push(PLAYER);
+                return RoundOutcome::Completed;
+            }
+            return RoundOutcome::Running;
+        }
+        if runners.iter().all(|r| !r.alive) && before[..n].contains(&PLAYER) {
+            qualified.extend_from_slice(&before[..n]);
+            return RoundOutcome::Rematch;
+        }
+        if let Some(reason) = runners[0].lost {
+            return RoundOutcome::Lost(reason);
+        }
+        if self.series > 0
+            && runners
+                .iter()
+                .filter(|r| r.active())
+                .all(|r| r.jump.count == self.series && !r.jump.inside)
+        {
+            let best = runners
+                .iter()
+                .filter(|r| r.active())
+                .map(|r| r.jump.score)
+                .min()
+                .unwrap();
+            for r in runners
+                .iter_mut()
+                .filter(|r| r.active() && r.jump.score > best)
+            {
+                r.lose(ctx.tick, LossReason::Accuracy);
+            }
+            if !runners[0].alive {
+                return RoundOutcome::Lost(LossReason::Accuracy);
+            }
+            self.series += 1;
+        }
+        if runners.iter().filter(|r| r.active()).count() == 1 {
+            runners[0].finish(ctx.tick, 1.);
+            qualified.push(PLAYER);
+            return RoundOutcome::Champion;
+        }
+        RoundOutcome::Running
+    }
+    pub fn hint(&self, ctx: Context, r: &Runner) -> String {
+        if ctx.tick == 0 {
+            return "Прыгай через балку".into();
+        }
+        if self.reversed && ctx.tick <= self.resume {
+            return "Разворот!".into();
+        }
+        let eta = self.eta(ctx, r);
+        if eta <= ctx.choose(25., 21.) {
+            return "Прыгай!".into();
+        }
+        if eta <= ctx.warning(ctx.choose(55, 39)) as f32 {
+            return "Балка близко".into();
+        }
+        if ctx.variant == 1 && !self.reversed && ctx.tick >= 15 * HZ {
+            return "Скоро разворот".into();
+        }
+        if self.series > 0 {
+            return if self.forced {
+                "Решающий прыжок".into()
+            } else {
+                format!("Точность  {}/{}", r.jump.count, self.series)
+            };
+        }
+        if ctx.tick >= 42 * HZ {
+            return "Три прыжка на точность".into();
+        }
+        if ctx.tick % (8 * HZ) >= 7 * HZ
+            && self.rotation(Context {
+                tick: ctx.tick + HZ,
+                ..ctx
+            }) > self.speed.abs()
+        {
+            return "Скоро быстрее".into();
+        }
+        "Следи за балкой".into()
+    }
+    pub fn parts(&self, ctx: Context, r: &Runner, out: &mut Vec<Part>) {
+        out.push(Part::new(PartKind::Disc, [0., -0.28, 0.], [10., 0.56, 10.]));
+        out.push(Part::new(
+            PartKind::Disc,
+            [0., 0.20, 0.],
+            [0.82, 0.40, 0.82],
+        ));
+        let warning = self.eta(ctx, r) <= ctx.warning(ctx.choose(60, 47)) as f32;
+        for i in 0..(360. / self.spacing) as usize {
+            let a = (self.angle + i as f32 * self.spacing).to_radians();
+            let (s, c) = a.sin_cos();
+            let mut beam = Part::new(PartKind::Beam, [c * 2.5, 0.21, s * 2.5], [5., 0.30, 0.30]);
+            beam.yaw = -a;
+            out.push(beam);
+            let lead = a + 0.16 * self.speed.signum();
+            out.push(Part::new(
+                if warning {
+                    PartKind::Warning
+                } else {
+                    PartKind::Guide
+                },
+                [lead.cos() * 4.6, 0.03, lead.sin() * 4.6],
+                [0.4, 0.06, 0.4],
+            ));
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Ropes {
+    lines: Vec<(f32, f32)>,
+    end: f32,
+}
+impl Ropes {
+    fn eta(r: &Runner, position: f32) -> f32 {
+        let d = position - r.s;
+        let boosted = (r.jump.boost as f32 * DT).min(d.max(0.) / (SPEED + BOOST_SPEED));
+        (d - boosted * BOOST_SPEED) / SPEED
+    }
+    fn warning(ctx: Context, r: &Runner, s: f32) -> bool {
+        Self::eta(r, s - HIT_RADIUS) <= (ctx.warning(ctx.choose(60, 42)) + 1) as f32 * DT
+    }
+    pub fn new(ctx: Context, runners: &mut [Runner]) -> Self {
+        for r in runners {
+            r.d = if r.player() { 0. } else { r.brain.side * 1.1 };
+            r.line_pose();
+        }
+        let mut s = 8.25;
+        let mut lines = Vec::new();
+        for i in 0..ctx.choose(6, 10) {
+            let high = ctx.variant == 2 && i % 2 == 1;
+            lines.push((s, if high { 0.50 } else { 0.36 }));
+            let period = match ctx.variant {
+                1 => {
+                    if i % 2 == 0 {
+                        ctx.choose(2.22, 1.48)
+                    } else {
+                        ctx.choose(2.98, 2.35)
+                    }
+                }
+                2 => ctx.choose(2.25, 1.54) + unit(ctx.seed, i) * ctx.choose(0.7, 0.8),
+                _ => ctx.choose(2.5, 1.85),
+            };
+            s += period * SPEED;
+        }
+        let end = lines.last().unwrap().0 + 3.;
+        Self { lines, end }
+    }
+    pub fn step(&self, ctx: Context, r: &mut Runner, input: Input) {
+        if r.rescue_ticks > 0 {
+            r.rescue_ticks -= 1;
+            return;
+        }
+        let index = r.jump.rope;
+        let next = self.lines.get(index).copied();
+        let eta = next.map_or(f32::INFINITY, |(s, _)| Self::eta(r, s) * HZ as f32);
+        let tap = if r.player() {
+            input.tap
+        } else {
+            bot_jump(ctx, r, eta, index as u32)
+        };
+        control(ctx, r, tap, eta);
+        let before = r.s;
+        let boost = if r.jump.boost > 0 {
+            r.jump.boost -= 1;
+            BOOST_SPEED
+        } else {
+            0.
+        };
+        r.s += (SPEED + boost) * DT;
+        r.line_pose();
+        if let Some((s, h)) = next {
+            if rope_collision(ctx, r, before, s, h) {
+                if r.shield() {
+                    r.rescue_ticks = HZ;
+                    r.jump.rope += 1;
+                    r.y = 0.;
+                } else {
+                    r.lose(ctx.tick, LossReason::Rope);
+                }
+                return;
+            }
+            if r.s > s + HIT_RADIUS {
+                r.jump.rope += 1;
+                r.recharge(ctx);
+                if r.jump
+                    .start
+                    .is_some_and(|t| (ctx.tick - t).abs_diff(APEX + 8) <= 3)
+                {
+                    r.jump.boost = BOOST_TICKS;
+                }
+            }
+        }
+        r.crossing(ctx.tick, before, self.end);
+    }
+    pub fn hint(&self, ctx: Context, r: &Runner) -> String {
+        if r.rescue_ticks > 0 {
+            return "Страховка!".into();
+        }
+        if let Some(&(s, h)) = self.lines.get(r.jump.rope) {
+            let time = Self::eta(r, s);
+            if time <= 0.34 {
+                return "Прыгай!".into();
+            }
+            if Self::warning(ctx, r, s) {
+                return if h > 0.4 {
+                    "Высокий трос"
+                } else {
+                    "Впереди трос"
+                }
+                .into();
+            }
+        }
+        if r.jump.boost > 0 {
+            return "Точно! Ускорение".into();
+        }
+        format!("Прыжок касанием   {}/{}", r.jump.rope, self.lines.len())
+    }
+    pub fn parts(&self, ctx: Context, r: &Runner, out: &mut Vec<Part>) {
+        out.push(Part::floor(0., -self.end / 2., 3.6, self.end + 7.));
+        out.push(Part::finish(self.end, 3.6));
+        for &(s, h) in &self.lines {
+            let kind = if s >= r.s && Self::warning(ctx, r, s) {
+                PartKind::Warning
+            } else {
+                PartKind::Edge
+            };
+            out.push(Part::new(
+                PartKind::Rope,
+                [0., h - 0.09, -s],
+                [3.85, 0.18, 0.18],
+            ));
+            out.push(Part::new(kind, [0., 0.015, -s], [3.6, 0.03, 0.34]));
+        }
+    }
+}
+pub(super) fn rope_collision(ctx: Context, r: &Runner, before: f32, s: f32, height: f32) -> bool {
+    if before > s + HIT_RADIUS || r.s < s - HIT_RADIUS {
+        return false;
+    }
+    let span = (r.s - before).max(f32::EPSILON);
+    clearance(
+        ctx,
+        r,
+        (s - HIT_RADIUS - before) / span,
+        (s + HIT_RADIUS - before) / span,
+    ) <= height
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn context(rookie: bool, variant: u8) -> Context {
+        Context {
+            seed: 0,
+            tick: 1,
+            rookie,
+            variant,
+            free: false,
+            help: false,
+        }
+    }
+    #[test]
+    fn trajectory_recovery_and_single_buffered_tap() {
+        assert_eq!(height(0), 0.);
+        assert!((height(18) - 0.81).abs() < 0.0001);
+        assert_eq!(height(36), 0.);
+        for rookie in [true, false] {
+            let mut ctx = context(rookie, 0);
+            let mut r = Runner::new(PLAYER, ctx);
+            control(ctx, &mut r, true, 18.);
+            let ready = 1 + JUMP + ctx.choose(8, 11);
+            assert_eq!(r.jump.ready, ready);
+            for t in 2..ready {
+                ctx.tick = t;
+                control(ctx, &mut r, t == ready - 5, 18.);
+                assert_eq!(r.jump.start, Some(1));
+            }
+            assert_eq!(r.y, 0.);
+            ctx.tick = ready;
+            control(ctx, &mut r, false, 18.);
+            assert_eq!(r.jump.start, Some(ready));
+            ctx.tick += 100;
+            control(ctx, &mut r, false, 18.);
+            assert_eq!(r.jump.start, Some(ready));
+        }
+    }
+    #[test]
+    fn no_automatic_takeoff_and_early_assistance_is_bounded() {
+        let mut ctx = context(true, 0);
+        let mut r = Runner::new(PLAYER, ctx);
+        for t in 1..100 {
+            ctx.tick = t;
+            control(ctx, &mut r, t == 90, 31.);
+        }
+        assert_eq!(r.jump.start, Some(97));
+    }
+    #[test]
+    fn angular_wrap_and_one_charge_for_exactly_one_pass() {
+        for (angle, step) in [(359., 2.), (1., -2.)] {
+            let mut ctx = context(true, 0);
+            let mut r = Runner::new(PLAYER, ctx);
+            let mut s = Sweep::new(ctx, std::slice::from_mut(&mut r));
+            s.angle = angle;
+            s.speed = step * HZ as f32;
+            r.jump.angle = 0.;
+            for _ in 0..6 {
+                ctx.tick += 1;
+                s.assess(ctx, &mut r, s.angle + step);
+                s.angle += step;
+                assert!(r.alive);
+            }
+            assert_eq!(r.shields, 0);
+            s.angle = angle;
+            s.assess(ctx, &mut r, s.angle + step);
+            assert_eq!(r.lost, Some(LossReason::Beam));
+        }
+    }
+    #[test]
+    fn simultaneous_losses_replay_only_the_tied_finalists() {
+        let mut ctx = context(false, 2);
+        let mut runners = [Runner::new(PLAYER, ctx), Runner::new(7, ctx)];
+        let mut s = Sweep::new(ctx, &mut runners);
+        let mut ids = Vec::new();
+        for r in &mut runners {
+            r.jump.ready = 10000;
+        }
+        for t in 1..400 {
+            ctx.tick = t;
+            let result = s.step(ctx, &mut runners, Input::default(), &mut ids, false);
+            if t <= 2 * HZ {
+                assert!(runners.iter().all(|r| r.alive));
+            }
+            if result != RoundOutcome::Running {
+                assert_eq!(result, RoundOutcome::Rematch);
+                assert_eq!(ids, [PLAYER, 7]);
+                return;
+            }
+        }
+        panic!("expected simultaneous contact");
+    }
+    #[test]
+    fn extra_pass_for_exact_tie_then_accuracy_selects_the_winner() {
+        let mut ctx = context(false, 0);
+        let mut runners = [Runner::new(PLAYER, ctx), Runner::new(41, ctx)];
+        let mut s = Sweep::new(ctx, &mut runners);
+        let mut ids = Vec::new();
+        ctx.tick = 45 * HZ;
+        for r in &mut runners {
+            r.jump.count = 3;
+            r.jump.score = 17;
+        }
+        let a = s.step(ctx, &mut runners, Input::default(), &mut ids, false);
+        assert_eq!(a, RoundOutcome::Running);
+        assert_eq!(s.series, 4);
+        ctx.tick += 1;
+        for r in &mut runners {
+            r.jump.count = 4;
+        }
+        runners[1].jump.score += 1;
+        assert_eq!(
+            s.step(ctx, &mut runners, Input::default(), &mut ids, false),
+            RoundOutcome::Champion
+        );
+        assert_eq!(ids, [PLAYER]);
+        assert_eq!(runners[1].lost, Some(LossReason::Accuracy));
+    }
+    #[test]
+    fn every_generated_rope_gap_allows_recovery_even_after_full_boost() {
+        for seed in 0..100 {
+            for variant in 0..3 {
+                for rookie in [false, true] {
+                    let ctx = Context {
+                        seed,
+                        ..context(rookie, variant)
+                    };
+                    let ropes = Ropes::new(ctx, &mut []);
+                    assert_eq!(ropes.lines.len(), ctx.choose(6, 10));
+                    assert!((ropes.lines[0].0 - HIT_RADIUS) / SPEED >= 2.5);
+                    for pair in ropes.lines.windows(2) {
+                        let period = (pair[1].0 - pair[0].0) / SPEED;
+                        let after_boost = period - BOOST_SPEED * BOOST_TICKS as f32 * DT / SPEED;
+                        assert!(period <= ctx.choose(3., 2.4));
+                        assert!(after_boost >= ctx.choose(2.1, 1.35));
+                        assert!(after_boost >= (JUMP + 11) as f32 * DT);
+                        assert!(after_boost > ctx.choose(1., 0.7) + 2. * HIT_RADIUS / SPEED);
+                    }
+                    let sweep = Sweep::new(ctx, &mut [Runner::new(PLAYER, ctx)]);
+                    assert!(
+                        sweep.spacing
+                            / sweep.rotation(Context {
+                                tick: 90 * HZ,
+                                ..ctx
+                            })
+                            > (JUMP + 11) as f32 * DT
+                    );
+                }
+            }
+        }
+    }
+}

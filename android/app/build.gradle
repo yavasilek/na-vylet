@@ -1,0 +1,70 @@
+plugins {
+    id 'com.android.application'
+}
+
+def version = new Properties()
+rootProject.file('../version.properties').withInputStream { version.load(it) }
+def testVersion = providers.gradleProperty("testVersion").orNull
+
+android {
+    namespace = 'com.yavasilek.navylet'
+    compileSdk = 36
+    buildToolsVersion = '36.0.0'
+    ndkVersion = '28.2.13676358'
+    defaultConfig {
+        applicationId = 'com.yavasilek.navylet'
+        minSdk = 26
+        targetSdk = 36
+        versionCode = version.VERSION_CODE.toInteger()
+        versionName = version.VERSION_NAME
+        ndk { abiFilters 'arm64-v8a' }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    buildFeatures { prefab = false }
+    buildTypes {
+        debug {
+            applicationIdSuffix = '.debug'
+            resValue 'string', 'app_name', 'На вылет DEV'
+        }
+        release {
+            debuggable = false
+            resValue 'string', 'app_name', 'На вылет'
+        }
+        e2e {
+            applicationIdSuffix = '.e2e'
+            debuggable = false
+            matchingFallbacks = ['release']
+            resValue 'string', 'app_name', 'На вылет ТЕСТ'
+        }
+    }
+    sourceSets {
+        main.assets.srcDirs = [rootProject.file('../assets')]
+    }
+    packaging {
+        jniLibs.useLegacyPackaging = false
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType('e2e')) { variant ->
+        if (testVersion != null) {
+            def code = ['0.1.0': 1, '0.1.1': 2][testVersion]
+            if (!code) throw new GradleException('Unsupported E2E version')
+            variant.outputs.each { output ->
+                output.versionCode.set(code)
+                output.versionName.set(testVersion)
+            }
+        }
+    }
+}
+
+dependencies {
+    // android-activity 0.6.2 supplies the matching C/C++ glue. Never link prefab twice.
+    implementation 'androidx.games:games-activity:4.4.0'
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'androidx.activity:activity:1.11.0'
+    implementation 'androidx.window:window-java:1.5.1'
+}

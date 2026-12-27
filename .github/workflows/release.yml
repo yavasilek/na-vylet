@@ -1,0 +1,45 @@
+name: На вылет · кандидат релиза
+on:
+  push:
+    tags: ['v*.*.*']
+
+# Регламент владельца требует локальной проверки ПК перед публикацией.
+# Workflow не имеет права записи и не меняет GitHub Releases.
+permissions:
+  contents: read
+
+concurrency:
+  group: navylet-release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'yavasilek/na-vylet' && github.actor == 'yavasilek' && github.ref_type == 'tag'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: verify
+    if: github.repository == 'yavasilek/na-vylet' && github.actor == 'yavasilek' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Сверить тег, main, версию и всю историю выпусков
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAVYLET_SIGNER_SHA256: ${{ vars.NAVYLET_SIGNER_SHA256 }}
+        run: cargo xtask release-check
+      - run: bash xtask/android-ci.sh
+      - name: Собрать APK без ключа издателя
+        env:
+          NAVYLET_SIGNER_SHA256: ${{ vars.NAVYLET_SIGNER_SHA256 }}
+        run: pwsh -NoProfile -File scripts/Build-Android.ps1 -Variant Release
+      - name: Зафиксировать контрольную сумму кандидата
+        run: |
+          set -euo pipefail
+          apk=android/app/build/outputs/apk/release/app-release-unsigned.apk
+          sha256sum "$apk" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' 'Далее владелец проверяет локальную сборку и выполняет xtask/Sign-Release.ps1 на своём ПК.' >> "$GITHUB_STEP_SUMMARY"

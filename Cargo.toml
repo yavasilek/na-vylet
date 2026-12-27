@@ -1,0 +1,21 @@
+[workspace]
+members = ["crates/*", "xtask"]
+resolver = "3"
+default-members = ["crates/desktop"]
+
+[workspace.dependencies]
+bevy = { version = "=0.20.1", default-features = false, features = [
+  "std", "async_executor", "bevy_asset", "bevy_log", "bevy_winit", "multi_threaded",
+  "bevy_pbr", "bevy_render", "bevy_light", "bevy_core_pipeline", "bevy_color",
+  "bevy_ui", "bevy_ui_render", "bevy_text", "bevy_sprite_render", "bevy_window",
+  "bevy_audio", "wav", "png", "x11", "keyboard", "touch", "mouse", "android-game-activity"
+] }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+lto = "thin"
+codegen-units = 8
+strip = "debuginfo"

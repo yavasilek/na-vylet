@@ -1,0 +1,361 @@
+use rules::{ArenaId, Difficulty, PlayKind, RoundOutcome, Session};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+use tempfile::NamedTempFile;
+
+#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Look {
+    pub stripe: bool,
+    pub suit: bool,
+    pub trail: bool,
+    pub visor: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Slot {
+    pub level: Difficulty,
+    pub sound: bool,
+    pub vibration: bool,
+    pub contrast: bool,
+    pub calm: bool,
+    pub left: bool,
+    pub eco: bool,
+    pub shuffle: bool,
+    pub look: Look,
+    pub cups: u32,
+    pub best: BTreeMap<String, u32>,
+    pub defeats: [u8; 8],
+    pub ghosts: BTreeMap<String, rules::Ghost>,
+    pub last_result: u64,
+    pub last_cup: u64,
+}
+impl Default for Slot {
+    fn default() -> Self {
+        Self {
+            level: Difficulty::Rookie,
+            sound: true,
+            vibration: true,
+            contrast: false,
+            calm: false,
+            left: false,
+            eco: false,
+            shuffle: false,
+            look: Look::default(),
+            cups: 0,
+            best: BTreeMap::new(),
+            ghosts: BTreeMap::new(),
+            defeats: [0; 8],
+            last_result: 0,
+            last_cup: 0,
+        }
+    }
+}
+impl Slot {
+    pub fn won(&self, arena: ArenaId) -> bool {
+        self.best
+            .keys()
+            .any(|key| key.split('/').next() == Some(arena.id()))
+    }
+    pub fn medals(&self) -> usize {
+        ArenaId::ALL.into_iter().filter(|a| self.won(*a)).count()
+    }
+    pub fn unlocked(&self) -> Look {
+        Look {
+            stripe: self.won(ArenaId::LavaRise),
+            suit: self.medals() >= 3,
+            trail: self.cups > 0,
+            visor: self.medals() == 8,
+        }
+    }
+    pub fn record_key(&self, arena: ArenaId, assisted: bool) -> String {
+        format!(
+            "{}/{}/{}",
+            arena.id(),
+            if self.level == Difficulty::Rookie {
+                "start"
+            } else {
+                "pro"
+            },
+            if assisted { "help" } else { "normal" }
+        )
+    }
+    pub fn record(&mut self, s: &Session, id: u64, tournament_id: u64, full: bool) {
+        if id <= self.last_result || s.outcome == RoundOutcome::Running {
+            return;
+        }
+        self.last_result = id;
+        let i = s.arena as usize;
+        if matches!(s.outcome, RoundOutcome::Lost(_) | RoundOutcome::Nobody) {
+            self.defeats[i] = self.defeats[i].saturating_add(1);
+            return;
+        }
+        if matches!(s.outcome, RoundOutcome::Rematch) {
+            return;
+        }
+        self.defeats[i] = 0;
+        let key = self.record_key(s.arena, s.assistance);
+        let ticks = s.runners[0].finish_tick.unwrap_or(s.tick);
+        if let Some(ghost) = s.ghost() {
+            let record = format!("{key}/{}", ghost.variant);
+            if self
+                .ghosts
+                .get(&record)
+                .is_none_or(|old| old.ticks > ghost.ticks)
+            {
+                self.ghosts.insert(record, ghost);
+            }
+        }
+        self.best
+            .entry(key)
+            .and_modify(|r| *r = (*r).min(ticks))
+            .or_insert(ticks);
+        if full
+            && s.outcome == RoundOutcome::Champion
+            && s.kind == PlayKind::Tournament
+            && tournament_id > self.last_cup
+        {
+            self.cups = self.cups.saturating_add(1);
+            self.last_cup = tournament_id;
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Data {
+    pub schema: u32,
+    pub active: usize,
+    pub slots: [Slot; 2],
+    #[serde(default)]
+    pub serial: u64,
+}
+impl Default for Data {
+    fn default() -> Self {
+        Self {
+            schema: 2,
+            active: 0,
+            slots: [
+                Slot::default(),
+                Slot {
+                    level: Difficulty::Pro,
+                    ..Default::default()
+                },
+            ],
+            serial: 0,
+        }
+    }
+}
+
+pub struct Store {
+    pub data: Data,
+    pub folder: PathBuf,
+    pub warning: Option<String>,
+    pub schema: u32,
+    locked: bool,
+}
+
+enum Read {
+    Valid(Box<Data>),
+    Newer,
+    Damaged,
+    Missing,
+    Unreadable,
+}
+
+fn read(path: &Path, schema: u32) -> Read {
+    match fs::read(path) {
+        Ok(bytes) => {
+            let Ok(raw) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+                return Read::Damaged;
+            };
+            let Some(version) = raw.get("schema").and_then(|v| v.as_u64()) else {
+                return Read::Damaged;
+            };
+            if version > schema as u64 {
+                return Read::Newer;
+            }
+            let Ok(mut d) = serde_json::from_value::<Data>(raw) else {
+                return Read::Damaged;
+            };
+            if d.active >= 2 || d.schema < 1 {
+                return Read::Damaged;
+            }
+            if d.schema == 1 && schema == 2 {
+                for slot in &mut d.slots {
+                    slot.left = false;
+                }
+                d.schema = 2;
+            }
+            for slot in &d.slots {
+                d.serial = d.serial.max(slot.last_result).max(slot.last_cup);
+            }
+            Read::Valid(Box::new(d))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Read::Missing,
+        Err(_) => Read::Unreadable,
+    }
+}
+
+fn atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    let mut tmp = NamedTempFile::new_in(parent)?;
+    tmp.write_all(bytes)?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    #[cfg(unix)]
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+impl Store {
+    pub fn load(folder: PathBuf, schema: u32) -> Self {
+        let mut store = Self {
+            data: Data {
+                schema,
+                ..Data::default()
+            },
+            folder,
+            warning: None,
+            schema,
+            locked: false,
+        };
+        let main = store.folder.join("profiles.json");
+        let backup = store.folder.join("profiles.bak");
+        let first = read(&main, schema);
+        match first {
+            Read::Valid(data) => store.data = *data,
+            Read::Newer | Read::Unreadable => store.block(),
+            Read::Damaged | Read::Missing => {
+                if matches!(first, Read::Damaged) {
+                    let copy = || -> io::Result<()> {
+                        let mut temp = NamedTempFile::with_prefix_in("damaged-", &store.folder)?;
+                        temp.write_all(&fs::read(&main)?)?;
+                        temp.as_file().sync_all()?;
+                        temp.keep().map_err(|e| e.error)?;
+                        Ok(())
+                    };
+                    if copy().is_err() {
+                        store.block();
+                        return store;
+                    }
+                }
+                match read(&backup, schema) {
+                    Read::Valid(data) => {
+                        store.data = *data;
+                        store.warning = Some("Загружена резервная копия".into());
+                    }
+                    Read::Missing if matches!(first, Read::Missing) => {}
+                    _ => store.block(),
+                }
+            }
+        }
+        store
+    }
+    fn block(&mut self) {
+        self.locked = true;
+        self.warning = Some("Сохранение недоступно. Данные защищены".into());
+    }
+    pub fn slot(&self) -> &Slot {
+        &self.data.slots[self.data.active]
+    }
+    pub fn edit(&mut self) -> &mut Slot {
+        &mut self.data.slots[self.data.active]
+    }
+    pub fn save(&mut self) -> bool {
+        let run = || -> io::Result<()> {
+            if self.locked {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            fs::create_dir_all(&self.folder)?;
+            let path = self.folder.join("profiles.json");
+            let backup = self.folder.join("profiles.bak");
+            let bytes = serde_json::to_vec_pretty(&self.data)?;
+            match read(&path, self.schema) {
+                Read::Valid(_) => atomic(&backup, &fs::read(&path)?)?,
+                Read::Missing => {
+                    if !backup.exists() {
+                        atomic(&backup, &bytes)?;
+                    }
+                }
+                Read::Damaged if matches!(read(&backup, self.schema), Read::Valid(_)) => {}
+                _ => return Err(io::ErrorKind::InvalidData.into()),
+            }
+            atomic(&path, &bytes)
+        };
+        if run().is_err() {
+            self.warning = Some("Запись недоступна. Данные защищены".into());
+            false
+        } else {
+            true
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn migration_preserves_two_profiles_and_selected_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = Store::load(dir.path().to_owned(), 1);
+        a.edit().cups = 2;
+        a.edit().best.insert("lava_rise/start/normal".into(), 2197);
+        a.data.active = 1;
+        a.edit().sound = false;
+        a.edit().best.insert("lava_rise/pro/normal".into(), 1944);
+        assert!(a.save());
+        let mut b = Store::load(dir.path().to_owned(), 2);
+        assert_eq!(b.data.schema, 2);
+        assert_eq!(a.data.slots, b.data.slots);
+        assert_eq!(b.data.active, 1);
+        assert!(b.save());
+        assert!(!Store::load(dir.path().to_owned(), 1).save());
+    }
+    #[test]
+    fn damaged_copy_and_newer_version_are_not_lost() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut a = Store::load(dir.path().to_owned(), 2);
+        a.edit().cups = 7;
+        assert!(a.save());
+        a.edit().cups = 9;
+        assert!(a.save());
+        let path = dir.path().join("profiles.json");
+        fs::write(&path, "oops").unwrap();
+        let mut b = Store::load(dir.path().to_owned(), 2);
+        assert_eq!(b.slot().cups, 7);
+        assert!(b.save());
+        assert!(
+            fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .any(|f| fs::read(f.path()).unwrap() == b"oops")
+        );
+        let future = br#"{"schema":99}"#;
+        fs::write(&path, future).unwrap();
+        assert!(!Store::load(dir.path().to_owned(), 2).save());
+        assert_eq!(fs::read(path).unwrap(), future);
+    }
+    #[test]
+    fn cup_once_and_never_for_training_or_qualifier() {
+        let mut slot = Slot::default();
+        let mut s = Session::tournament(Difficulty::Rookie, 42, false);
+        s.outcome = RoundOutcome::Qualified;
+        slot.record(&s, 1, 1, true);
+        s.outcome = RoundOutcome::Champion;
+        slot.record(&s, 2, 1, false);
+        s.kind = PlayKind::Training;
+        slot.record(&s, 3, 1, true);
+        assert_eq!(slot.cups, 0);
+        s.kind = PlayKind::Tournament;
+        slot.record(&s, 4, 1, true);
+        slot.record(&s, 4, 1, true);
+        slot.record(&s, 5, 1, true);
+        assert_eq!(slot.cups, 1);
+    }
+}

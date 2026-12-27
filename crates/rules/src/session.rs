@@ -1,0 +1,599 @@
+use super::*;
+
+#[derive(Clone, Debug)]
+enum Course {
+    Lava(lava::Track),
+    Bridge(bridge::Bridge),
+    Sweep(jump::Sweep),
+    Stop(signal::Signal),
+    Rope(jump::Ropes),
+    Maze(maze::Maze),
+    Floor(floor::Floor),
+    Penta(penta::Penta),
+}
+
+#[derive(Clone, Debug)]
+struct Snapshot {
+    tick: u32,
+    runners: Vec<Runner>,
+    checkpoint: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct Session {
+    pub arena: ArenaId,
+    pub difficulty: Difficulty,
+    pub seed: u64,
+    pub variant: u8,
+    pub kind: PlayKind,
+    pub round: u8,
+    pub tick: u32,
+    pub outcome: RoundOutcome,
+    pub cap: u8,
+    pub qualified: Vec<u8>,
+    pub runners: Vec<Runner>,
+    pub assistance: bool,
+    playlist: [ArenaId; 3],
+    shuffle: bool,
+    timer: bool,
+    limit: u32,
+    round_seed: u64,
+    course: Course,
+    checkpoint: Option<Snapshot>,
+    recording: ghost::Recording,
+}
+
+impl Session {
+    pub fn training(arena: ArenaId, difficulty: Difficulty, seed: u64, variant: u8) -> Self {
+        Self::start(
+            [arena; 3],
+            difficulty,
+            seed,
+            variant,
+            PlayKind::Training,
+            &[PLAYER],
+            1,
+        )
+    }
+    pub fn tournament(difficulty: Difficulty, seed: u64, shuffle: bool) -> Self {
+        let mut list = lava::config().tournament.fixed_playlist;
+        let mut variant = 0;
+        if shuffle {
+            let mut arenas = ArenaId::ALL;
+            arenas.sort_unstable_by_key(|a| mix(seed, *a as u64 + 74));
+            for (i, arena) in arenas
+                .into_iter()
+                .filter(|a| *a != ArenaId::SweepFinal)
+                .take(2)
+                .enumerate()
+            {
+                list[i] = arena;
+            }
+            variant = (mix(seed, 98) % 3) as u8;
+        }
+        let count = lava::config().tournament.start_count;
+        let mut game = Self::start(
+            list,
+            difficulty,
+            seed,
+            variant,
+            PlayKind::Tournament,
+            &NUMBERS[..count],
+            1,
+        );
+        game.shuffle = shuffle;
+        game
+    }
+    fn start(
+        playlist: [ArenaId; 3],
+        difficulty: Difficulty,
+        seed: u64,
+        variant: u8,
+        kind: PlayKind,
+        ids: &[u8],
+        round: u8,
+    ) -> Self {
+        let arena = playlist[round as usize - 1];
+        let variant = variant % 3;
+        // Practice after losing a later stage must recreate exactly its layout.
+        // The stage number is not part of the arena's random stream.
+        let round_seed = mix(seed, 78 + arena as u64 + 8 * variant as u64);
+        let rookie = difficulty == Difficulty::Rookie;
+        let free = kind == PlayKind::Training && rookie;
+        let ctx = Context {
+            seed: round_seed,
+            rookie,
+            variant,
+            tick: 0,
+            free,
+            help: false,
+        };
+        let mut runners: Vec<_> = ids.iter().copied().map(|id| Runner::new(id, ctx)).collect();
+        // Player-first for the public API. All tie-breaks use seed + number.
+        runners.sort_by_key(|r| (r.id != PLAYER, r.id));
+        let cap = if kind == PlayKind::Training {
+            1
+        } else {
+            lava::config().tournament.qualifier_caps[round as usize - 1].min(ids.len() as u8)
+        };
+        let (course, seconds) = match arena {
+            ArenaId::LavaRise => {
+                let track = lava::Track::new(ctx);
+                let secs = track.mode.round_seconds;
+                for r in &mut runners {
+                    track.place(r);
+                }
+                (Course::Lava(track), secs)
+            }
+            ArenaId::MemoryBridge => (Course::Bridge(bridge::Bridge::new(ctx)), ctx.choose(45, 32)),
+            ArenaId::SweepFinal => (Course::Sweep(jump::Sweep::new(ctx, &mut runners)), 30),
+            ArenaId::StopGo => (
+                Course::Stop(signal::Signal::new(ctx, &mut runners)),
+                ctx.choose(40, 36),
+            ),
+            ArenaId::RopeRun => (Course::Rope(jump::Ropes::new(ctx, &mut runners)), 40),
+            ArenaId::ChaseMaze => (
+                Course::Maze(maze::Maze::new(ctx, &mut runners)),
+                ctx.choose(60, 50),
+            ),
+            ArenaId::SymbolFloor => (Course::Floor(floor::Floor::new(ctx, &mut runners)), 0),
+            ArenaId::Pentasprint => (Course::Penta(penta::Penta::new(ctx)), ctx.choose(70, 55)),
+        };
+        let checkpoint =
+            (arena == ArenaId::LavaRise && kind == PlayKind::Training).then(|| Snapshot {
+                tick: 0,
+                runners: runners.clone(),
+                checkpoint: 0.,
+            });
+        let mut recording = ghost::Recording::default();
+        if kind == PlayKind::Training {
+            recording.sample(&runners[0], 0);
+        }
+        Self {
+            arena,
+            difficulty,
+            seed,
+            variant,
+            kind,
+            round,
+            tick: 0,
+            outcome: RoundOutcome::Running,
+            cap,
+            qualified: Vec::with_capacity(cap as usize),
+            runners,
+            assistance: false,
+            playlist,
+            shuffle: false,
+            timer: !free,
+            limit: seconds * HZ,
+            round_seed,
+            course,
+            checkpoint,
+            recording,
+        }
+    }
+    pub fn next_round(&mut self) -> bool {
+        let repeat = self.outcome == RoundOutcome::Rematch;
+        if self.kind != PlayKind::Tournament
+            || !(repeat || (self.outcome == RoundOutcome::Qualified && self.round < 3))
+        {
+            return false;
+        }
+        let round = if repeat { self.round } else { self.round + 1 };
+        let variant = if self.shuffle {
+            (mix(self.seed, 97 + round as u64) % 3) as u8
+        } else {
+            0
+        };
+        let mut next = Self::start(
+            self.playlist,
+            self.difficulty,
+            self.seed,
+            variant,
+            self.kind,
+            &self.qualified,
+            round,
+        );
+        next.shuffle = self.shuffle;
+        if repeat && let Course::Sweep(s) = &mut next.course {
+            s.tiebreak(&mut next.runners);
+        }
+        *self = next;
+        true
+    }
+    pub fn next_arena(&self) -> Option<ArenaId> {
+        match self.outcome {
+            RoundOutcome::Rematch => Some(self.arena),
+            RoundOutcome::Qualified => self.playlist.get(self.round as usize).copied(),
+            _ => None,
+        }
+    }
+    pub fn set_timer(&mut self, enabled: bool) {
+        if self.kind == PlayKind::Training && self.tick == 0 {
+            self.timer = enabled;
+        }
+    }
+    pub fn timer_enabled(&self) -> bool {
+        self.timer
+    }
+    pub fn ghost(&self) -> Option<Ghost> {
+        self.recording.finish(self)
+    }
+    pub fn set_assistance(&mut self, enabled: bool) {
+        if self.kind == PlayKind::Training && self.tick == 0 {
+            self.assistance = enabled;
+        }
+    }
+    pub fn restore_checkpoint(&mut self) -> bool {
+        let Some(snapshot) = self.checkpoint.as_ref() else {
+            return false;
+        };
+        self.tick = snapshot.tick;
+        self.recording.rewind(snapshot.tick);
+        self.runners.clone_from(&snapshot.runners);
+        for r in &mut self.runners {
+            r.run = Default::default();
+        }
+        self.qualified.clear();
+        self.outcome = RoundOutcome::Running;
+        true
+    }
+    fn ctx(&self) -> Context {
+        Context {
+            seed: self.round_seed,
+            variant: self.variant,
+            rookie: self.difficulty == Difficulty::Rookie,
+            tick: self.tick,
+            free: self.kind == PlayKind::Training
+                && !self.timer
+                && self.difficulty == Difficulty::Rookie,
+            help: self.assistance,
+        }
+    }
+    pub fn step(&mut self, mut input: Input) {
+        if self.outcome != RoundOutcome::Running {
+            return;
+        }
+        for axis in [&mut input.x, &mut input.forward] {
+            *axis = if axis.is_finite() {
+                axis.clamp(-1., 1.)
+            } else {
+                0.
+            };
+        }
+        input.side = input.side.signum();
+        self.advance(input);
+        if self.kind == PlayKind::Training {
+            self.recording.sample(&self.runners[0], self.tick);
+        }
+        // The world keeps running with the very same control and collision rules.
+        while self.outcome == RoundOutcome::Running && self.runners[0].finished {
+            self.advance(Input::default());
+        }
+    }
+    fn advance(&mut self, input: Input) {
+        self.tick = self.tick.saturating_add(1);
+        let ctx = self.ctx();
+        let before = self.runners[0].s;
+        let deadline = self.timer.then_some(self.limit);
+        match &mut self.course {
+            Course::Lava(track) => {
+                let lava = track.lava(ctx, self.runners[0].s);
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input, lava);
+                }
+                let player = &self.runners[0];
+                if let Some(saved) = &mut self.checkpoint
+                    && player.active()
+                    && let Some(point) =
+                        track.checkpoint(ctx, before, player.s, saved.checkpoint, deadline)
+                {
+                    *saved = Snapshot {
+                        tick: self.tick,
+                        runners: self.runners.clone(),
+                        checkpoint: point,
+                    };
+                }
+            }
+            Course::Bridge(path) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    path.step(ctx, r, input, deadline);
+                }
+            }
+            Course::Sweep(beam) => {
+                self.outcome = beam.step(
+                    ctx,
+                    &mut self.runners,
+                    input,
+                    &mut self.qualified,
+                    self.kind == PlayKind::Training,
+                );
+                return;
+            }
+            Course::Stop(signal) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    signal.step(ctx, r, input);
+                }
+            }
+            Course::Rope(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+            Course::Maze(maze) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    maze.step(ctx, r, input);
+                }
+            }
+            Course::Floor(floor) => {
+                let open = self.cap - self.qualified.len() as u8;
+                floor.step(ctx, &mut self.runners, input, open);
+            }
+            Course::Penta(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+        }
+        self.resolve();
+    }
+    fn resolve(&mut self) {
+        // Crossings beat timeout, including the last legal tick. Never depend on
+        // entity traversal order when several feet crossed in the same tick.
+        let mut finishers = [0_usize; 12];
+        let mut count = 0;
+        for (index, r) in self.runners.iter().enumerate() {
+            if r.finish_tick == Some(self.tick) {
+                finishers[count] = index;
+                count += 1;
+            }
+        }
+        finishers[..count].sort_unstable_by(|&a, &b| {
+            let a = &self.runners[a];
+            let b = &self.runners[b];
+            a.finish_fraction
+                .total_cmp(&b.finish_fraction)
+                .then(a.start_order.cmp(&b.start_order))
+        });
+        for &index in &finishers[..count] {
+            let r = &mut self.runners[index];
+            if self.qualified.len() < self.cap as usize {
+                self.qualified.push(r.id);
+            } else {
+                r.finish_tick = None;
+                r.finished = false;
+                r.lose(self.tick, LossReason::Places);
+            }
+        }
+        let full = self.qualified.len() >= self.cap as usize;
+        for r in self.runners.iter_mut().filter(|r| r.active()) {
+            if full {
+                r.lose(self.tick, LossReason::Places);
+            } else if self.timer
+                && self.limit != 0
+                && self.tick.saturating_add(r.bridge.penalty) >= self.limit
+            {
+                r.lose(self.tick, LossReason::Timeout);
+            }
+        }
+        if let Some(loss) = self.runners[0].lost {
+            self.outcome = if self.kind == PlayKind::Tournament
+                && self.qualified.is_empty()
+                && self.runners.iter().all(|r| !r.alive)
+            {
+                RoundOutcome::Nobody
+            } else {
+                RoundOutcome::Lost(loss)
+            };
+        } else if self.runners[0].finished && self.runners.iter().all(|r| !r.active()) {
+            self.outcome = if self.kind == PlayKind::Training {
+                RoundOutcome::Completed
+            } else if self.qualified.len() == 1 {
+                RoundOutcome::Champion
+            } else {
+                RoundOutcome::Qualified
+            };
+        }
+    }
+    pub fn seconds_left(&self) -> Option<u32> {
+        match &self.course {
+            Course::Floor(f) => Some(f.remaining(self.ctx()).div_ceil(HZ)),
+            Course::Sweep(_) if self.kind == PlayKind::Tournament => {
+                Some((45 * HZ).saturating_sub(self.tick).div_ceil(HZ))
+            }
+            Course::Sweep(_) => Some((30 * HZ).saturating_sub(self.tick).div_ceil(HZ)),
+            _ if self.timer => Some(
+                self.limit
+                    .saturating_sub(self.tick)
+                    .saturating_sub(self.runners[0].bridge.penalty)
+                    .div_ceil(HZ),
+            ),
+            _ => None,
+        }
+    }
+    pub fn track(&self, s: f32) -> (f32, f32) {
+        match &self.course {
+            Course::Lava(t) => t.track(s),
+            _ => (0., 0.),
+        }
+    }
+    pub fn track_width(&self) -> f32 {
+        lava::config().track.width_m
+    }
+    pub fn track_length(&self) -> f32 {
+        lava::config().track.finish_s_m
+    }
+    pub fn safe_d(&self, s: f32) -> f32 {
+        match &self.course {
+            Course::Lava(t) => t.safe_d(s, self.tick),
+            _ => 0.,
+        }
+    }
+    pub fn lava_y(&self) -> f32 {
+        match &self.course {
+            Course::Lava(t) => t.lava(self.ctx(), self.runners[0].s),
+            _ => -1.,
+        }
+    }
+    pub fn can_preview(&self) -> bool {
+        self.outcome == RoundOutcome::Running
+            && matches!(&self.course,Course::Bridge(bridge)
+            if bridge.can_preview(self.ctx(),&self.runners[0],self.timer.then_some(self.limit)))
+    }
+    pub fn hint(&self) -> String {
+        let ctx = self.ctx();
+        let r = &self.runners[0];
+        match &self.course {
+            Course::Lava(t) => t.hint(ctx, r),
+            Course::Bridge(t) => t.hint(ctx, r),
+            Course::Sweep(t) => t.hint(ctx, r),
+            Course::Stop(t) => t.hint(ctx),
+            Course::Rope(t) => t.hint(ctx, r),
+            Course::Maze(t) => t.hint(ctx, r),
+            Course::Floor(t) => t.hint(ctx),
+            Course::Penta(t) => t.hint(ctx, r),
+        }
+    }
+    pub fn parts(&self) -> Vec<Part> {
+        let mut result = Vec::new();
+        self.write_parts(&mut result);
+        result
+    }
+    pub fn write_parts(&self, parts: &mut Vec<Part>) {
+        parts.clear();
+        let ctx = self.ctx();
+        let r = &self.runners[0];
+        match &self.course {
+            Course::Lava(t) => t.parts(ctx, r, parts),
+            Course::Bridge(t) => t.parts(ctx, r, parts),
+            Course::Sweep(t) => t.parts(ctx, r, parts),
+            Course::Stop(t) => t.parts(ctx, parts),
+            Course::Rope(t) => t.parts(ctx, r, parts),
+            Course::Maze(t) => t.parts(ctx, r, parts),
+            Course::Floor(t) => t.parts(ctx, parts),
+            Course::Penta(t) => t.parts(ctx, r, parts),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Difficulty::*;
+    use RoundOutcome::*;
+
+    #[test]
+    fn final_tick_counts_a_crossing_before_timeout() {
+        let mut g = Session::training(ArenaId::LavaRise, Pro, 5, 0);
+        g.tick = g.limit - 1;
+        g.runners[0].s = g.track_length() - 0.001;
+        g.step(Input {
+            held: true,
+            forward: 1.,
+            ..Default::default()
+        });
+        assert_eq!(g.outcome, Completed);
+        assert_eq!(g.runners[0].finish_tick, Some(60 * HZ));
+        let mut late = Session::training(ArenaId::LavaRise, Pro, 5, 0);
+        late.tick = late.limit - 1;
+        late.runners[0].s = late.track_length() - 0.001;
+        late.step(Input::default());
+        assert_eq!(late.outcome, Lost(LossReason::Timeout));
+        assert_eq!(late.seconds_left(), Some(0));
+    }
+
+    #[test]
+    fn dead_heat_uses_seed_order_and_one_finish_per_athlete() {
+        let mut g = Session::tournament(Rookie, 1234, false);
+        g.tick = 100;
+        g.cap = 3;
+        let mut tied = g.runners[1..].to_vec();
+        tied.sort_by_key(|r| r.start_order);
+        for r in &mut g.runners {
+            r.finish(g.tick, 0.8);
+        }
+        g.runners[0].finish(g.tick, 0.5);
+        g.resolve();
+        assert_eq!(g.outcome, Qualified);
+        assert_eq!(g.qualified, [PLAYER, tied[0].id, tied[1].id]);
+        for _ in 0..500 {
+            g.step(Input::default());
+        }
+        assert_eq!(g.qualified.len(), 3);
+        assert!(g.next_round());
+        assert_eq!(g.runners.len(), 3);
+        assert_eq!(g.cap, 3);
+        assert!(!g.next_round());
+    }
+
+    #[test]
+    fn zero_or_one_finisher_never_revives_eliminated_runners() {
+        let mut g = Session::tournament(Pro, 500, false);
+        g.tick = g.limit;
+        let mut sole = g.clone();
+        g.resolve();
+        assert_eq!(g.outcome, Nobody);
+        assert!(g.qualified.is_empty());
+        assert!(!g.next_round());
+        sole.runners[0].finish(sole.tick, 1.);
+        sole.resolve();
+        assert_eq!(sole.outcome, Champion);
+        assert_eq!(sole.qualified, [PLAYER]);
+        assert!(!sole.next_round());
+        let mut out = Session::tournament(Pro, 500, false);
+        out.runners[0].lose(1, LossReason::Fall);
+        out.tick = 1;
+        out.runners[1].finish(1, 0.4);
+        out.resolve();
+        assert_eq!(out.outcome, Lost(LossReason::Fall));
+        assert!(!out.next_round());
+    }
+
+    #[test]
+    fn shuffled_arenas_are_distinct_and_practice_keeps_the_second_layout() {
+        let mut seen = [false; 8];
+        for seed in 0..100 {
+            let mut g = Session::tournament(Pro, seed, true);
+            let list = g.playlist;
+            assert_ne!(list[0], list[1]);
+            assert!(!list[..2].contains(&ArenaId::SweepFinal));
+            assert_eq!(list[2], ArenaId::SweepFinal);
+            seen[list[0] as usize] = true;
+            seen[list[1] as usize] = true;
+            g.outcome = Qualified;
+            g.qualified = NUMBERS[..8].to_vec();
+            assert!(g.next_round());
+            let training = Session::training(g.arena, Pro, g.seed, g.variant);
+            assert_eq!(g.round_seed, training.round_seed);
+            assert_eq!(g.parts(), training.parts());
+        }
+        for a in ARENAS {
+            assert_eq!(seen[a as usize], a != ArenaId::SweepFinal);
+        }
+    }
+
+    #[test]
+    fn fast_forward_is_the_same_simulation_as_watching_all_bots() {
+        let mut full = Session::tournament(Rookie, 42, false);
+        let mut quick = full.clone();
+        let held = Input {
+            held: true,
+            ..Input::default()
+        };
+        while full.outcome == Running {
+            full.advance(held);
+        }
+        while quick.outcome == Running {
+            quick.step(held);
+        }
+        assert_eq!(full.tick, quick.tick);
+        assert_eq!(full.qualified, quick.qualified);
+        assert_eq!(full.outcome, quick.outcome);
+        for (a, b) in full.runners.iter().zip(&quick.runners) {
+            assert_eq!(
+                (a.id, a.s, a.d, a.finish_tick, a.lost),
+                (b.id, b.s, b.d, b.finish_tick, b.lost)
+            );
+        }
+    }
+}

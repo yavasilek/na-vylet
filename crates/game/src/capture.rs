@@ -1,0 +1,262 @@
+//! Desktop-only render checks. The production game cannot select these scenes.
+use super::*;
+use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use std::{env, fs};
+fn path() -> Option<PathBuf> {
+    env::var_os("NAVYLET_CAPTURE").map(PathBuf::from)
+}
+pub fn isolated(dir: PathBuf) -> PathBuf {
+    path().map(|p| p.join("isolated")).unwrap_or(dir)
+}
+pub fn resolution(size: WindowResolution) -> WindowResolution {
+    if path().is_none() {
+        return size;
+    }
+    let dims = env::var("NAVYLET_SIZE").unwrap_or_else(|_| "450x860".into());
+    let (w, h) = dims.split_once('x').unwrap();
+    WindowResolution::new(w.parse().unwrap(), h.parse().unwrap()).with_scale_factor_override(1.)
+}
+#[derive(Resource)]
+struct Run {
+    dir: PathBuf,
+    frames: u32,
+    thumbs: bool,
+    dt: Vec<f32>,
+    entities: Vec<usize>,
+    checks: String,
+    restarts: Vec<f32>,
+    start: std::time::Instant,
+}
+pub fn add(app: &mut App) {
+    if let Some(dir) = path() {
+        fs::create_dir_all(&dir).unwrap();
+        app.insert_resource(Run {
+            dir,
+            frames: 0,
+            thumbs: env::var_os("NAVYLET_CARDS").is_some(),
+            dt: vec![],
+            entities: vec![],
+            checks: String::new(),
+            restarts: vec![],
+            start: std::time::Instant::now(),
+        })
+        .add_systems(PreUpdate, record);
+    }
+}
+
+fn record(
+    mut cmd: Commands,
+    mut run: ResMut<Run>,
+    mut g: ResMut<Game>,
+    mut exit: MessageWriter<AppExit>,
+    time: Res<Time<Real>>,
+    all: Query<(Entity, Has<AudioPlayer>, Has<Mesh3d>)>,
+) {
+    let i = run.frames;
+    run.frames += 1;
+    if time.delta_secs() > 0.48 {
+        run.checks.push_str(&format!(
+            "frame {i} {:?} gap {:.3} s\n",
+            g.screen,
+            time.delta_secs()
+        ));
+    }
+    if matches!(g.screen, Screen::Run) && i >= 225 {
+        run.dt.push(time.delta_secs() * 1000.);
+    }
+    let save = |cmd: &mut Commands, name: &str| {
+        let dest = run.dir.join(format!("{name}.png"));
+        cmd.spawn(Screenshot::primary_window())
+            .observe(save_to_disk(dest));
+    };
+    if i < 225 {
+        return;
+    }
+    let n = (i - 225) / 20;
+    let frame = (i - 225) % 20;
+    let modes = [
+        "menu", "lava", "bridge", "final", "result", "settings", "closet", "parents", "ready",
+        "pause", "slots", "select", "defeat", "scroll",
+    ];
+    let end = if run.thumbs { 8 } else { modes.len() as u32 };
+    if n >= end {
+        if !run.thumbs && n < end + 21 {
+            if frame == 0 {
+                run.start = std::time::Instant::now();
+                if n == end {
+                    g.race();
+                } else {
+                    g.act(Act::Repeat);
+                }
+            }
+            if frame == 2 {
+                let elapsed = run.start.elapsed().as_secs_f32() * 1000.;
+                run.restarts.push(elapsed);
+            }
+            if frame == 7 {
+                let count = all.iter().count();
+                let sounds = all.iter().filter(|t| t.1).count();
+                let meshes = all.iter().filter(|t| t.2).count();
+                run.checks.push_str(&format!(
+                    "attempt {} {:?} total {count} sound {sounds} meshes {meshes}\n",
+                    n - end,
+                    g.screen
+                ));
+                run.entities.push(count);
+                g.start();
+            }
+            if frame == 8 {
+                g.input.stick = Some(control::Touch {
+                    id: 51,
+                    start: Vec2::new(56., 632.),
+                    at: Vec2::new(56., 632.),
+                    action: None,
+                    moved: false,
+                    since: g.clock,
+                });
+            }
+            if frame == 18 {
+                g.pause();
+            }
+            return;
+        }
+        if run.thumbs || n >= end + 21 {
+            if run.dt.is_empty() {
+                run.dt.push(0.);
+            }
+            run.dt.sort_by(f32::total_cmp);
+            let metrics = format!(
+                "frames {} p50 {:.2} ms p95 {:.2} ms entities {}\n",
+                run.dt.len(),
+                run.dt[run.dt.len() / 2],
+                run.dt[run.dt.len() * 95 / 100],
+                all.iter().count()
+            );
+            fs::write(run.dir.join("states.txt"), &run.checks).unwrap();
+            fs::write(
+                run.dir.join("metrics.txt"),
+                format!(
+                    "{metrics}ready entities {:?}\nrestart ms {:?}\n",
+                    run.entities, run.restarts
+                ),
+            )
+            .unwrap();
+            exit.write(AppExit::Success);
+        }
+        return;
+    }
+    if run.thumbs {
+        if frame == 0 {
+            g.session = Session::training(Arena::ALL[n as usize], Level::Rookie, 27, 0);
+            if n == 0 {
+                for _ in 0..945 {
+                    g.session.step(Input {
+                        held: true,
+                        ..default()
+                    });
+                }
+            }
+            g.ready();
+        }
+        if frame == 16 {
+            save(&mut cmd, Arena::ALL[n as usize].id());
+        }
+        return;
+    }
+    if frame == 0 {
+        match n {
+            1 => {
+                g.session = Session::tournament(Level::Rookie, 27, false);
+                g.ready();
+                for _ in 0..943 {
+                    g.session.step(Input {
+                        held: true,
+                        ..default()
+                    });
+                }
+                g.start();
+                g.input.stick = Some(control::Touch {
+                    id: 44,
+                    start: Vec2::new(57., g.area.size.y - 70.),
+                    at: Vec2::new(57., g.area.size.y - 70.),
+                    action: None,
+                    moved: false,
+                    since: g.clock,
+                });
+            }
+            2 | 3 => {
+                let mut sim = Session::tournament(Level::Rookie, 27, false);
+                while sim.outcome == Outcome::Running {
+                    sim.step(Input {
+                        held: true,
+                        ..default()
+                    });
+                }
+                assert!(sim.next_round());
+                if n == 3 {
+                    while sim.outcome == Outcome::Running {
+                        let hint = sim.hint();
+                        let side = if hint.ends_with("слева") { -1 } else { 1 };
+                        sim.step(Input {
+                            tap: sim.runners[0].y <= 0.,
+                            side,
+                            ..default()
+                        });
+                    }
+                    assert!(sim.next_round());
+                    for _ in 0..68 {
+                        sim.step(Input::default());
+                    }
+                }
+                g.session = sim;
+                g.ready();
+                g.start();
+            }
+            4 => {
+                g.session = Session::tournament(Level::Rookie, 27, false);
+                g.ready();
+                while g.session.outcome == Outcome::Running {
+                    g.session.step(Input {
+                        held: true,
+                        ..default()
+                    });
+                }
+                g.finish();
+            }
+            5 => g.go(Screen::Settings),
+            6 => g.go(Screen::Closet),
+            7 => g.go(Screen::Updates),
+            8 => g.race(),
+            9 => g.pause(),
+            10 => g.go(Screen::Slots),
+            11 => g.go(Screen::Select(Arena::LavaRise)),
+            12 => {
+                g.session = Session::tournament(Level::Pro, 27, false);
+                g.ready();
+                while g.session.outcome == Outcome::Running {
+                    g.session.step(Input::default());
+                }
+                g.finish();
+            }
+            13 => {
+                g.go(Screen::Home);
+                g.scroll = 410.;
+            }
+            _ => {}
+        }
+    }
+    if n == 2 && frame == 1 {
+        let hint = g.session.hint();
+        g.input.next = Input {
+            tap: true,
+            side: if hint.ends_with("слева") { -1 } else { 1 },
+            ..default()
+        };
+    }
+    if matches!(n, 4 | 12) && frame == 15 {
+        g.elapsed = 1.6;
+    }
+    if frame == 16 {
+        save(&mut cmd, modes[n as usize]);
+    }
+}

@@ -1,0 +1,41 @@
+name: На вылет · проверка
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    name: Проверка правил, обновлений и сборки ПК
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libudev-dev libxkbcommon-dev libx11-dev pkg-config
+          rustup show active-toolchain
+          cargo fmt --all -- --check
+          cargo clippy --locked -p rules -p updater -p game -p desktop -p xtask --all-targets -- -D warnings
+          cargo test --locked -p rules -p updater -p game -p xtask
+          cargo xtask config
+          python3 tools/check_lava.py
+          cargo tree --locked -d
+          cargo build --locked -p desktop
+
+  android:
+    name: Android ARM64 · debug
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash xtask/android-ci.sh
+      - run: pwsh -NoProfile -File scripts/Build-Android.ps1 -Variant Debug

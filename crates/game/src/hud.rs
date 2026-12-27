@@ -1,0 +1,1340 @@
+use super::*;
+use bevy::ui::widget::ImageNode;
+const NAVY: u32 = 0x161136;
+const DARK: u32 = 0x0b0d29;
+const CARD: u32 = 0x332663;
+const MINT: u32 = 0x21ddff;
+const GOLD: u32 = 0xffe600;
+const PINK: u32 = 0xed288f;
+const WHITE: u32 = 0xffffff;
+const SOFT: u32 = 0xcecbf6;
+
+#[derive(Clone, PartialEq)]
+enum Paint {
+    Block(u32, f32, f32),
+    Label(String, u32, f32, bool),
+    Image(Arena),
+}
+#[derive(Clone, PartialEq)]
+struct Layer {
+    rect: Rect,
+    paint: Paint,
+    angle: f32,
+}
+#[derive(Resource)]
+pub struct Hud {
+    font: Handle<Font>,
+    heavy: Handle<Font>,
+    images: Vec<Handle<Image>>,
+    regions: Vec<(Rect, Act)>,
+    last: Vec<(Entity, Layer)>,
+    pub max_scroll: f32,
+    pixel: f32,
+    origin: Vec2,
+}
+impl Hud {
+    pub fn hit(&self, p: Vec2) -> Option<Act> {
+        self.regions
+            .iter()
+            .rev()
+            .find_map(|(r, a)| if r.contains(p) { Some(*a) } else { None })
+    }
+}
+pub fn setup(mut cmd: Commands, assets: Res<AssetServer>) {
+    cmd.insert_resource(Hud {
+        font: assets.load("fonts/Exo2-ExtraBold.ttf"),
+        heavy: assets.load("fonts/Exo2-BlackItalic.ttf"),
+        images: Arena::ALL
+            .iter()
+            .map(|a| assets.load(format!("ui/{}.png", a.id())))
+            .collect(),
+        regions: vec![],
+        last: vec![],
+        max_scroll: 0.,
+        pixel: 0.,
+        origin: default(),
+    });
+}
+struct Canvas<'a> {
+    g: &'a Game,
+    layers: Vec<Layer>,
+    hits: Vec<(Rect, Act)>,
+    scroll: f32,
+    center: f32,
+    w: f32,
+    h: f32,
+    wide: bool,
+}
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Rect {
+    Rect::from_center_size(Vec2::new(x, y), Vec2::new(w, h))
+}
+impl Canvas<'_> {
+    fn layer(&mut self, r: Rect, paint: Paint, angle: f32) {
+        if r.max.y >= -10. && r.min.y <= self.h + 10. {
+            self.layers.push(Layer {
+                rect: r,
+                paint,
+                angle,
+            });
+        }
+    }
+    fn panel(&mut self, r: Rect, c: u32, radius: f32) {
+        self.layer(r, Paint::Block(c, radius, 1.), 0.);
+    }
+    fn bar(&mut self, r: Rect, c: u32, a: f32) {
+        self.layer(r, Paint::Block(c, 1.5, 1.), a);
+    }
+    fn text(&mut self, r: Rect, s: impl Into<String>, size: f32, c: u32) {
+        let s = s.into().replace('→', "›");
+        let width = s
+            .lines()
+            .map(|line| {
+                line.chars()
+                    .map(|ch| match ch {
+                        ' ' | '.' | ',' | '!' | 'i' | '1' | 'т' | 'г' | 'ь' | ':' | '|' => 0.36,
+                        'Ш' | 'Ы' | 'Ю' | 'Ж' | 'М' | 'Щ' | 'Ф' => 0.94,
+                        _ if ch.is_uppercase() => 0.71,
+                        _ => 0.615,
+                    })
+                    .sum::<f32>()
+            })
+            .fold(0., f32::max);
+        let size = size.min((r.width() - 5.) / width.max(1.)).max(9.);
+        self.layer(r, Paint::Label(s, c, size, false), 0.);
+    }
+    fn button(&mut self, r: Rect, s: impl Into<String>, a: Act, c: u32) {
+        let on = self
+            .g
+            .input
+            .press
+            .is_some_and(|t| t.action == Some(a) && !t.moved);
+        let drop = if on { 1. } else { 4. };
+        let dark = match c {
+            GOLD => 0xe19000,
+            MINT => 0x1280cf,
+            PINK => 0x981357,
+            _ => DARK,
+        };
+        let r0 = rect(r.center().x, r.center().y + 3., r.width(), r.height());
+        let r1 = rect(
+            r.center().x,
+            r.center().y + 3. - drop,
+            r.width(),
+            r.height(),
+        );
+        self.panel(r0, dark, 17.);
+        self.panel(r1, c, 17.);
+        let fg = if c == GOLD || c == MINT { NAVY } else { WHITE };
+        self.text(
+            rect(
+                r1.center().x,
+                r1.center().y - 1.,
+                r1.width() - 15.,
+                r1.height(),
+            ),
+            s,
+            if r.height() > 64. { 27. } else { 19. },
+            fg,
+        );
+        self.hits.push((r, a));
+    }
+    fn action(&mut self, y: f32, s: impl Into<String>, a: Act, c: u32) {
+        self.button(
+            rect(self.center, y, self.w, if c == GOLD { 68. } else { 56. }),
+            s,
+            a,
+            c,
+        );
+    }
+    fn title(&mut self, y: f32, text: &str) {
+        self.text(rect(self.center, y, self.w, 60.), text, 33., WHITE);
+    }
+    fn logo(&mut self, x: f32, y: f32, scale: f32) {
+        for (word, dy, dx, col, size) in [
+            ("НА", -32., -44., WHITE, 62.),
+            ("ВЫЛЕТ", 17., 0., GOLD, 85.),
+        ] {
+            let cases = [
+                (-4., 2.),
+                (4., -2.),
+                (3., 10.),
+                (-3., 9.),
+                (0., -5.),
+                (-5., -2.),
+                (4., 6.),
+                (0., 0.),
+            ];
+            for (i, (a, b)) in cases.into_iter().enumerate() {
+                let r = rect(
+                    x + (dx + a) * scale,
+                    y + (dy + b) * scale,
+                    365. * scale,
+                    size * scale * 1.25,
+                );
+                self.layer(
+                    r,
+                    Paint::Label(
+                        word.into(),
+                        if i == 7 { col } else { DARK },
+                        size * scale,
+                        true,
+                    ),
+                    -0.075,
+                );
+            }
+        }
+        for i in 0..3 {
+            self.bar(
+                rect(
+                    x + (72. - 5. * i as f32) * scale,
+                    y + (-45. + 10. * i as f32) * scale,
+                    (85. - 14. * i as f32) * scale,
+                    5. * scale,
+                ),
+                GOLD,
+                -0.08,
+            );
+        }
+    }
+    fn trophy(&mut self, x: f32, y: f32, scale: f32, c: u32) {
+        let mut block = |a: f32, b: f32, w: f32, h: f32, r| {
+            self.panel(
+                rect(x + a * scale, y + b * scale, w * scale, h * scale),
+                c,
+                r * scale,
+            )
+        };
+        block(0., -5., 22., 22., 7.);
+        block(0., 6., 5., 12., 2.);
+        block(0., 12., 17., 4., 1.);
+        block(0., -15., 35., 4., 2.);
+        for s in [-1., 1.] {
+            block(s * 15., -10., 4., 11., 2.);
+            block(s * 12., -5., 8., 4., 1.);
+        }
+    }
+    fn home(&mut self) {
+        let g = self.g;
+        let p = g.store.slot();
+        let h = self.h;
+        let full = g.area.size.x;
+        let x = if self.wide { full * 0.245 } else { self.center };
+        let y = if self.wide { h * 0.52 } else { h * 0.627 } - g.scroll;
+        let w = self.w;
+        let logo_y = if self.wide {
+            h * 0.305
+        } else {
+            (h * 0.154).max(125.)
+        } - g.scroll;
+        if !self.wide {
+            let top = y - 38.;
+            self.layer(
+                rect(full * 0.5, top + h * 0.65, full + 40., h * 1.3),
+                Paint::Block(NAVY, 31., 0.97),
+                0.,
+            );
+        } else {
+            self.layer(
+                rect(x, h / 2., w + 32., h + 10.),
+                Paint::Block(NAVY, 30., 0.81),
+                0.,
+            );
+            self.layer(
+                rect(full * 0.78, h / 2., w + 24., h + 10.),
+                Paint::Block(NAVY, 30., 0.94),
+                0.,
+            );
+        }
+        let header_y = 40. - if self.wide { 0. } else { g.scroll };
+        self.button(
+            rect(x - w / 2. + 66., header_y, 132., 56.),
+            if g.store.data.active == 0 {
+                "Профиль 1"
+            } else {
+                "Профиль 2"
+            },
+            Act::Go(Screen::Slots),
+            NAVY,
+        );
+        self.button(
+            rect(x + w / 2. - 58., header_y, 116., 56.),
+            "Настройки",
+            Act::Go(Screen::Settings),
+            NAVY,
+        );
+        self.panel(
+            rect(x + 8., header_y - 1., (w - 259.).clamp(50., 99.), 46.),
+            NAVY,
+            18.,
+        );
+        if w > 338. {
+            self.trophy(x - 10., header_y, 0.69, GOLD);
+        }
+        self.text(
+            rect(x + if w > 338. { 24. } else { 8. }, header_y, 46., 39.),
+            p.cups.to_string(),
+            22.,
+            WHITE,
+        );
+        self.logo(x, logo_y, if self.wide { 0.61 } else { 0.93 });
+        let tab = (w - 8.) * 0.5;
+        for (side, name, d) in [(-1., "Старт", Level::Rookie), (1., "Профи", Level::Pro)]
+        {
+            self.button(
+                rect(x + side * (tab + 8.) * 0.5, y, tab, 56.),
+                name,
+                Act::Level(d),
+                if p.level == d { MINT } else { CARD },
+            );
+        }
+        let play = rect(x, y + 80., w, 78.);
+        self.button(play, "", Act::Race, GOLD);
+        self.trophy(x - 106., y + 80., 1.16, NAVY);
+        self.layer(
+            rect(x + 22., y + 77., w - 62., 72.),
+            Paint::Label(
+                if stage() < 3 {
+                    "ИГРАТЬ"
+                } else {
+                    "ТУРНИР"
+                }
+                .into(),
+                NAVY,
+                43.,
+                true,
+            ),
+            0.,
+        );
+        let cx = if self.wide { full * 0.77 } else { x };
+        let start = if self.wide { 45. - g.scroll } else { y + 159. };
+        self.text(
+            rect(cx - w * 0.24, start, w * 0.52, 48.),
+            "ТРЕНИРОВКА",
+            19.,
+            WHITE,
+        );
+        self.text(
+            rect(cx + w * 0.29, start, w * 0.4, 48.),
+            format!("{} из {}", p.medals(), count()),
+            17.,
+            MINT,
+        );
+        let cw = (w - 12.) / 2.;
+        let top = start + 30.;
+        let pitch = cw * 0.55 + 56.;
+        self.scroll = (top + g.scroll + pitch * (count().div_ceil(2) as f32) + 16. - h).max(0.);
+        for (i, a) in Arena::ALL.into_iter().take(count()).enumerate() {
+            let tx = cx
+                + if count() == 1 {
+                    0.
+                } else if i % 2 == 0 {
+                    -(cw + 12.) / 2.
+                } else {
+                    (cw + 12.) / 2.
+                };
+            let ty = top + (i / 2) as f32 * pitch + (pitch - 13.) * 0.5;
+            let tint = if p.won(a) {
+                GOLD
+            } else if i % 2 == 0 {
+                MINT
+            } else {
+                PINK
+            };
+            let card = rect(tx, ty, cw, pitch - 13.);
+            self.panel(card, tint, 17.);
+            self.panel(rect(tx, ty, cw - 6., pitch - 19.), DARK, 15.);
+            self.layer(
+                rect(tx, ty + 17., cw - 9., cw * 0.55 - 3.),
+                Paint::Image(a),
+                0.,
+            );
+            self.text(
+                rect(tx, ty - cw * 0.275 + 2., cw - 5., 38.),
+                a.title(),
+                16.,
+                WHITE,
+            );
+            self.hits.push((card, Act::Go(Screen::Select(a))));
+        }
+        if !self.wide && self.scroll > 8. {
+            let v = h * h / (self.scroll + h);
+            self.panel(
+                rect(full - 4., v * 0.5 + (h - v) * g.scroll / self.scroll, 3., v),
+                0x998ae7,
+                2.,
+            );
+        }
+        if let Some(msg) = &g.store.warning {
+            self.panel(rect(x, h - 26., w, 44.), DARK, 11.);
+            self.text(rect(x, h - 26., w, 44.), msg, 16., GOLD);
+        }
+    }
+    fn race(&mut self) {
+        let g = self.g;
+        let s = &g.session;
+        let h = self.h;
+        let w = g.area.size.x;
+        let x = self.center;
+        let ready = g.screen == Screen::Ready;
+        let slot = g.store.slot();
+        let left = slot.left && stage() > 1;
+        let training = s.kind == Kind::Training;
+        let race = if training {
+            "Тренировка".into()
+        } else if s.arena == Arena::SweepFinal {
+            format!("Осталось {}", s.runners.iter().filter(|r| r.alive).count())
+        } else {
+            format!("Прошли {}/{}", s.qualified.len(), s.cap)
+        };
+        let head = rect(80., 42., 140., 60.);
+        self.panel(head, DARK, 15.);
+        self.text(
+            rect(80., 29., 132., 22.),
+            if training {
+                format!("№ 17   •   {}", s.variant + 1)
+            } else {
+                format!("РАУНД {}", s.round)
+            },
+            13.,
+            MINT,
+        );
+        self.text(rect(80., 52., 130., 27.), race, 18., WHITE);
+        let sec = s.seconds_left();
+        let time = sec
+            .map(|t| format!("{:02}:{:02}", t / 60, t % 60))
+            .unwrap_or_else(|| format!("{:02}:{:02}", s.tick / 3600, (s.tick / 60) % 60));
+        let mid = if w < 475. { x + 14. } else { x };
+        self.panel(rect(mid, 42., 120., 60.), DARK, 16.);
+        self.text(
+            rect(mid, 41., 112., 52.),
+            time,
+            31.,
+            if sec.is_some_and(|t| t < 10) {
+                GOLD
+            } else {
+                WHITE
+            },
+        );
+        self.button(rect(w - 43., 42., 62., 56.), "", Act::Pause, DARK);
+        for d in [-6., 6.] {
+            self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
+        }
+        let minimal = g.area.size.y < 550.;
+        if ready {
+            let goal = if training {
+                s.arena.title()
+            } else if s.arena == Arena::SweepFinal {
+                "Останься последним"
+            } else if s.cap == 8 {
+                "Успей в восьмёрку"
+            } else {
+                "Успей в четвёрку"
+            };
+            let gx = if minimal { w - 165. } else { x };
+            self.panel(rect(gx, 109., 313., 47.), NAVY, 17.);
+            self.text(rect(gx, 107., 299., 49.), goal, 24., GOLD);
+        }
+        let mut hint = s.hint();
+        if g.input.hint_until > g.clock {
+            hint = "Коснись нижней части".into();
+        }
+        let reaction = matches!(s.arena, Arena::RopeRun | Arena::SweepFinal);
+        let bridge = s.arena == Arena::MemoryBridge;
+        let show = ready
+            || g.elapsed < 2.8
+            || s.arena != Arena::LavaRise
+            || hint.starts_with("Лава")
+            || hint.starts_with("Держ")
+            || hint.starts_with("Страх");
+        let py = if minimal {
+            h - 43.
+        } else if ready {
+            h - 65.
+        } else {
+            h - 53.
+        };
+        let alert = hint.contains("через")
+            || hint.contains("Стоп")
+            || hint.contains("близко")
+            || hint.contains("Прыгай");
+        if show {
+            let width = if bridge || reaction || minimal {
+                235.
+            } else {
+                285.
+            };
+            let hy = if (bridge || reaction) && !minimal {
+                h - 134.
+            } else {
+                py
+            };
+            let hx = if minimal {
+                if left { w - 210. } else { 210. }
+            } else if g.input.stick.is_some() {
+                x
+            } else {
+                (x + if left { -25. } else { 25. }).clamp(width / 2., w - width / 2.)
+            };
+            let hy = if g.input.stick.is_some() && !minimal {
+                114.
+            } else {
+                hy
+            };
+            self.panel(
+                rect(hx, hy, width, 46.),
+                if alert { 0x9c1052 } else { DARK },
+                18.,
+            );
+            self.text(
+                rect(hx, hy, width - 12., 45.),
+                hint,
+                21.,
+                if alert || slot.contrast { GOLD } else { WHITE },
+            );
+        }
+        if reaction || s.arena == Arena::Pentasprint {
+            let x = if left { 64. } else { w - 64. };
+            self.button(rect(x, h - 62., 99., 80.), "Прыжок", Act::Jump, GOLD);
+        }
+        if bridge && !minimal {
+            self.panel(rect(x - 90., h - 59., 158., 60.), DARK, 19.);
+            self.panel(rect(x + 90., h - 59., 158., 60.), DARK, 19.);
+            self.text(rect(x - 90., h - 59., 150., 60.), "Лево", 21., MINT);
+            self.text(rect(x + 90., h - 59., 150., 60.), "Право", 21., MINT);
+        }
+        if bridge && s.can_preview() && !ready {
+            self.button(
+                rect(100., 113., 174., 56.),
+                "Показать  -2 с",
+                Act::Preview,
+                NAVY,
+            );
+        }
+        if let Some(t) = g.input.stick {
+            self.layer(
+                rect(t.start.x, t.start.y, 122., 122.),
+                Paint::Block(DARK, 61., 0.47),
+                0.,
+            );
+            let p = t.start + (t.at - t.start).clamp_length_max(62.);
+            self.layer(rect(p.x, p.y, 55., 55.), Paint::Block(WHITE, 29., 0.72), 0.);
+        } else if ready && !bridge && !reaction {
+            let tx = if left { w - 44. } else { 44. };
+            let ty = if minimal { h - 43. } else { h - 65. };
+            let phase = if slot.calm { 0. } else { g.clock * 4. };
+            let rad = 56. + phase.sin() * 8.;
+            self.layer(rect(tx, ty, rad, rad), Paint::Block(MINT, 39., 0.55), 0.);
+            self.panel(rect(tx, ty + 6. - phase.cos() * 4., 25., 30.), WHITE, 11.);
+            self.panel(
+                rect(tx - 4., ty - 7. - phase.cos() * 4., 9., 24.),
+                WHITE,
+                6.,
+            );
+        }
+    }
+    fn other(&mut self) {
+        let g = self.g;
+        let s = &g.session;
+        let p = g.store.slot();
+        let x = self.center;
+        let w = self.w;
+        let h = self.h;
+        let y = h * 0.5;
+        let local_h = h.min(760.);
+        let top = y - local_h * 0.5 + 56.;
+        let bottom = y + local_h * 0.5 - 48.;
+        let back = |cv: &mut Self| cv.action(bottom, "Назад", Act::Back, CARD);
+        if g.screen == Screen::Result
+            && matches!(s.outcome, Outcome::Lost(_) | Outcome::Nobody)
+            && !p.calm
+            && g.elapsed < 0.5
+        {
+            let phase = g.elapsed * 2.;
+            let cx = x + phase * phase * 0.6 * x;
+            self.panel(rect(cx, y - phase * 160., 106., 76.), GOLD, 22.);
+            self.text(rect(cx, y - phase * 160., 106., 76.), "№ 17", 33., DARK);
+            return;
+        }
+        let mask = if g.screen == Screen::Closet {
+            0.26
+        } else {
+            0.73
+        };
+        self.layer(
+            rect(x, y, x * 2. + 200., h + 200.),
+            Paint::Block(DARK, 0., mask),
+            0.,
+        );
+        if !matches!(g.screen, Screen::Closet) {
+            self.layer(
+                rect(x, y, w + 36., local_h - 15.),
+                Paint::Block(NAVY, 26., 0.94),
+                0.,
+            );
+        }
+        match g.screen {
+            Screen::Slots => {
+                self.title(top + 20., "Кто играет?");
+                for (i, profile) in g.store.data.slots.iter().enumerate() {
+                    let ty = y - 105. + i as f32 * 186.;
+                    let c = if i == 0 { MINT } else { PINK };
+                    self.panel(rect(x, ty, w, 166.), CARD, 24.);
+                    self.text(
+                        rect(x, ty - 21., w - 22., 44.),
+                        format!(
+                            "{}   •   Кубки {}   •   Медали {}",
+                            if profile.level == Level::Rookie {
+                                "Старт"
+                            } else {
+                                "Профи"
+                            },
+                            profile.cups,
+                            profile.medals()
+                        ),
+                        18.,
+                        WHITE,
+                    );
+                    self.button(
+                        rect(x, ty + 36., w - 44., 62.),
+                        if i == 0 {
+                            "1   /   Молния"
+                        } else {
+                            "2   /   Комета"
+                        },
+                        Act::Slot(i),
+                        c,
+                    );
+                }
+                back(self);
+            }
+            Screen::Settings => {
+                self.title(top, "Настройки");
+                self.text(
+                    rect(x, top + 37., w, 35.),
+                    format!(
+                        "Профиль {}   •   Версия {}",
+                        g.store.data.active + 1,
+                        version()
+                    ),
+                    16.,
+                    SOFT,
+                );
+                let opts = [
+                    ("Звук", p.sound),
+                    ("Вибрация", p.vibration),
+                    ("Контраст", p.contrast),
+                    ("Меньше движения", p.calm),
+                    ("Левая рука", p.left),
+                    ("Экономия", p.eco),
+                    ("Случайный маршрут", p.shuffle),
+                ];
+                let mut j = 0;
+                for (i, (name, on)) in opts.into_iter().enumerate() {
+                    if (i == 1 && g.haptic.is_none())
+                        || (i == 4 && stage() < 2)
+                        || (i == 6 && stage() < 5)
+                    {
+                        continue;
+                    }
+                    let ty = top + 78. + j as f32 * 60.;
+                    let a = Act::Toggle(i as u8);
+                    self.button(rect(x, ty, w, 56.), "", a, CARD);
+                    self.text(rect(x - 49., ty, w - 107., 51.), name, 18., WHITE);
+                    self.panel(
+                        rect(x + w / 2. - 56., ty, 85., 37.),
+                        if on { MINT } else { DARK },
+                        14.,
+                    );
+                    self.text(
+                        rect(x + w / 2. - 56., ty, 80., 37.),
+                        if on { "Вкл." } else { "Выкл." },
+                        16.,
+                        if on { DARK } else { SOFT },
+                    );
+                    j += 1;
+                }
+                self.action(bottom - 139., "Гардероб", Act::Go(Screen::Closet), MINT);
+                self.action(
+                    bottom - 70.,
+                    "Родителям   •   Удерживай 2 с",
+                    Act::Parents,
+                    CARD,
+                );
+                if let Some(t) = g.input.press
+                    && t.action == Some(Act::Parents)
+                    && !t.moved
+                {
+                    let width = ((g.clock - t.since) * 0.5).clamp(0., 1.) * (w - 20.);
+                    self.panel(
+                        rect(x - w / 2. + 10. + width / 2., bottom - 48., width, 6.),
+                        GOLD,
+                        2.,
+                    );
+                }
+                back(self);
+            }
+            Screen::Closet => {
+                self.panel(rect(x, top, w, 70.), DARK, 21.);
+                self.title(top, "Гардероб");
+                let u = p.unlocked();
+                let gear = [
+                    ("Полоса", u.stripe, p.look.stripe, "Пройди лаву"),
+                    ("Костюм", u.suit, p.look.suit, "Пройди 3 арены"),
+                    ("След", u.trail, p.look.trail, "Выиграй кубок"),
+                    ("Визор", u.visor, p.look.visor, "Пройди 8 арен"),
+                ];
+                for (i, (name, enabled, on, note)) in gear
+                    .into_iter()
+                    .enumerate()
+                    .take(if stage() < 3 { 1 } else { 4 })
+                {
+                    let r = rect(
+                        x + if i % 2 == 0 { -w / 4. } else { w / 4. },
+                        bottom - 158. + (i / 2) as f32 * 78.,
+                        w / 2. - 6.,
+                        66.,
+                    );
+                    if enabled {
+                        self.button(r, name, Act::Gear(i as u8), if on { GOLD } else { CARD });
+                    } else {
+                        self.panel(r, NAVY, 17.);
+                        self.text(r, format!("{name}\n{note}"), 16., SOFT);
+                    }
+                }
+                back(self);
+            }
+            Screen::Confirm => {
+                self.title(y - 144., "Родителям");
+                self.text(
+                    rect(x, y - 64., w, 92.),
+                    "Обновление через GitHub\nПроверять версию может взрослый",
+                    18.,
+                    SOFT,
+                );
+                self.action(y + 43., "Обновление", Act::Go(Screen::Updates), GOLD);
+                self.action(y + 127., "Назад", Act::Back, CARD);
+            }
+            Screen::Updates => {
+                let v = g.updater.view();
+                self.title(top, "Родителям");
+                self.text(
+                    rect(x, top + 48., w, 40.),
+                    "НА ВЫЛЕТ   /   GITHUB RELEASES",
+                    16.,
+                    MINT,
+                );
+                self.text(rect(x, top + 106., w, 48.), v.title, 23., GOLD);
+                let lines = wrap(&v.text, 33);
+                let total = lines.len().div_ceil(9).max(1);
+                let page = g.page.min(total - 1);
+                let block = lines
+                    .into_iter()
+                    .skip(page * 9)
+                    .take(9)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                self.text(rect(x, top + 237., w - 16., 228.), block, 17., WHITE);
+                if total > 1 {
+                    let ty = bottom - 219.;
+                    if page > 0 {
+                        self.button(rect(x - 114., ty, 122., 56.), "Пред.", Act::Page(-1), CARD);
+                    }
+                    if page + 1 < total {
+                        self.button(rect(x + 114., ty, 122., 56.), "След.", Act::Page(1), CARD);
+                    }
+                    self.text(
+                        rect(x, ty, 90., 52.),
+                        format!("{} / {total}", page + 1),
+                        18.,
+                        SOFT,
+                    );
+                }
+                for (i, (a, name)) in v.actions.into_iter().enumerate() {
+                    self.action(
+                        bottom - 146. + i as f32 * 76.,
+                        name,
+                        Act::Update(a),
+                        if i == 0 { GOLD } else { CARD },
+                    );
+                }
+                back(self);
+            }
+            Screen::Select(a) => {
+                self.title(top + 5., a.title());
+                self.text(rect(x, top + 49., w, 45.), "ТРЕНИРОВКА", 17., MINT);
+                let block = rect(x, top + 150., 290., 156.);
+                self.layer(block, Paint::Image(a), 0.);
+                let key = p.record_key(a, g.help);
+                let best = p
+                    .best
+                    .get(&key)
+                    .map(|n| format!("Рекорд  {:.2} с", *n as f32 / 60.))
+                    .unwrap_or_else(|| "Ещё нет рекорда".into());
+                if g.best_ghost(a).is_some() {
+                    self.button(
+                        rect(x, top + 252., w, 56.),
+                        format!("Призрак   •   {best}"),
+                        Act::Ghost(a),
+                        CARD,
+                    );
+                } else {
+                    self.text(rect(x, top + 251., w, 47.), best, 18., WHITE);
+                }
+                for (i, (label, on)) in [("Таймер", g.timer), ("Помощь", g.help)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if i == 0 && matches!(a, Arena::SweepFinal | Arena::SymbolFloor) {
+                        self.text(
+                            rect(x - w / 4., top + 317., w / 2. - 5., 56.),
+                            if a == Arena::SweepFinal {
+                                "Цель   •   30 с"
+                            } else {
+                                "Раунды"
+                            },
+                            18.,
+                            SOFT,
+                        );
+                        continue;
+                    }
+                    self.button(
+                        rect(
+                            x + if i == 0 { -w / 4. } else { w / 4. },
+                            top + 317.,
+                            w / 2. - 5.,
+                            56.,
+                        ),
+                        format!("{label}   {}", if on { "вкл." } else { "выкл." }),
+                        Act::Toggle(7 + i as u8),
+                        if on { MINT } else { CARD },
+                    );
+                }
+                for (i, v) in a
+                    .variants()
+                    .into_iter()
+                    .take(variants() as usize)
+                    .enumerate()
+                {
+                    self.action(
+                        top + 387. + i as f32 * 74.,
+                        v,
+                        Act::Train(a, i as u8),
+                        if i == 0 { GOLD } else { CARD },
+                    );
+                }
+                back(self);
+            }
+            Screen::Pause => {
+                self.title(y - 202., "Пауза");
+                self.text(rect(x, y - 144., w, 44.), s.arena.title(), 22., MINT);
+                self.action(y - 57., "Продолжить", Act::Resume, GOLD);
+                self.action(
+                    y + 21.,
+                    if s.kind == Kind::Tournament {
+                        "Турнир сначала"
+                    } else {
+                        "Начать сначала"
+                    },
+                    Act::Repeat,
+                    CARD,
+                );
+                if s.kind == Kind::Training && s.arena == Arena::LavaRise {
+                    self.action(y + 91., "С контрольной точки", Act::Checkpoint, CARD);
+                }
+                self.action(
+                    y + 168.,
+                    "В меню",
+                    Act::Go(if s.kind == Kind::Tournament {
+                        Screen::Abandon
+                    } else {
+                        Screen::Home
+                    }),
+                    CARD,
+                );
+            }
+            Screen::Quit | Screen::Abandon => {
+                self.title(
+                    y - 106.,
+                    if g.screen == Screen::Quit {
+                        "Выйти из игры?"
+                    } else {
+                        "Покинуть турнир?"
+                    },
+                );
+                if g.screen == Screen::Abandon {
+                    self.text(rect(x, y - 51., w, 45.), "Этот забег завершится", 19., SOFT);
+                }
+                self.action(y + 30., "Остаться", Act::Back, GOLD);
+                self.action(
+                    y + 114.,
+                    "Выйти",
+                    if g.screen == Screen::Quit {
+                        Act::Exit
+                    } else {
+                        Act::Go(Screen::Home)
+                    },
+                    CARD,
+                );
+            }
+            Screen::Result => {
+                let lost = matches!(s.outcome, Outcome::Lost(_) | Outcome::Nobody);
+                let next = stage() >= 3 && s.next_arena().is_some();
+                let title = match s.outcome {
+                    Outcome::Lost(reason) => reason.title(),
+                    Outcome::Nobody => "Никто не успел",
+                    Outcome::Champion if stage() >= 3 => "Ты чемпион!",
+                    Outcome::Rematch => "Ещё один круг",
+                    Outcome::Completed => "Пройдено!",
+                    _ if s.round == 1 => "Восьмёрка!",
+                    _ => "В финал!",
+                };
+                self.text(rect(x, top + 69., w, 39.), s.arena.title(), 20., MINT);
+                self.text(
+                    rect(x, top + 131., w, 80.),
+                    title,
+                    40.,
+                    if lost { WHITE } else { GOLD },
+                );
+                let me = &s.runners[0];
+                let result = if lost {
+                    format!(
+                        "Дистанция {:.1} м   •   {:.1} с",
+                        me.s.max(0.),
+                        me.out_tick.unwrap_or(s.tick) as f32 / 60.
+                    )
+                } else {
+                    format!(
+                        "Место {}   •   {:.2} с",
+                        s.qualified.iter().position(|&n| n == 17).unwrap_or(0) + 1,
+                        me.finish_tick.unwrap_or(s.tick) as f32 / 60.
+                    )
+                };
+                self.text(rect(x, top + 197., w, 48.), result, 21., SOFT);
+                if next {
+                    let t = if p.calm {
+                        1.
+                    } else {
+                        (g.elapsed / 1.5).clamp(0., 1.)
+                    };
+                    let survivors = s.qualified.len().max(1) as f32;
+                    let total = s.runners.len() as f32;
+                    for (i, r) in s.runners.iter().enumerate() {
+                        let idx = s.qualified.iter().position(|&n| n == r.id);
+                        if idx.is_none() && t >= 0.75 {
+                            continue;
+                        }
+                        let off = idx
+                            .map(|rank| (rank as f32 + 0.5 - survivors * 0.5) * 42.)
+                            .unwrap_or(0.);
+                        let first = (i as f32 + 0.5 - total * 0.5) * w / total;
+                        let k = (t * 2. - 1.).clamp(0., 1.);
+                        let shift = if idx.is_none() { 20. * t } else { 0. };
+                        let cx = x + first * (1. - k) + off * k;
+                        let bg = if r.id == 17 {
+                            GOLD
+                        } else if idx.is_none() {
+                            PINK
+                        } else {
+                            CARD
+                        };
+                        let rw = (w / total - 3.).min(37.) * (1. - k) + 37. * k;
+                        self.panel(rect(cx, top + 251. + shift, rw, 34.), bg, 8.);
+                        self.text(
+                            rect(cx, top + 251. + shift, rw, 34.),
+                            format!("{:02}", r.id),
+                            19.,
+                            if r.id == 17 { NAVY } else { WHITE },
+                        );
+                    }
+                    self.text(
+                        rect(x, top + 309., w, 58.),
+                        format!("Дальше   •   {}", s.next_arena().unwrap().title()),
+                        20.,
+                        MINT,
+                    );
+                } else {
+                    let tip = if lost {
+                        [
+                            "Веди героя к жёлтым стрелкам",
+                            "Запомни светлую плиту",
+                            "Прыгай до касания балки",
+                            "На жёлтом отпускай палец",
+                            "Прыгай перед тросом",
+                            "Ищи открытые проходы",
+                            "Замри на нужном знаке",
+                            "Смотри на следующий жест",
+                        ][s.arena as usize]
+                    } else if s.outcome == Outcome::Champion && stage() >= 3 {
+                        "Кубок добавлен в профиль"
+                    } else {
+                        "Результат сохранён"
+                    };
+                    self.text(
+                        rect(x, top + 263., w - 10., 57.),
+                        g.store.warning.as_deref().unwrap_or(tip),
+                        19.,
+                        MINT,
+                    );
+                }
+                let main = if next {
+                    "Дальше"
+                } else if s.kind == Kind::Tournament {
+                    "Реванш"
+                } else {
+                    "Ещё раз"
+                };
+                self.action(
+                    bottom - 233.,
+                    main,
+                    if next { Act::Next } else { Act::Repeat },
+                    GOLD,
+                );
+                if s.kind == Kind::Tournament && lost {
+                    self.action(bottom - 151., "Потренироваться", Act::Practice, CARD);
+                } else if s.kind == Kind::Training {
+                    self.action(bottom - 151., "Новая трасса", Act::Other, CARD);
+                }
+                if lost && p.defeats[s.arena as usize] >= 2 {
+                    self.action(
+                        bottom - 80.,
+                        "Тренировка с подсказкой",
+                        Act::StartHelp,
+                        MINT,
+                    );
+                } else if lost && s.kind == Kind::Training && s.arena == Arena::LavaRise {
+                    self.action(bottom - 80., "С контрольной точки", Act::Checkpoint, CARD);
+                }
+                self.action(bottom, "В меню", Act::Back, CARD);
+            }
+            _ => {}
+        }
+    }
+}
+fn wrap(s: &str, width: usize) -> Vec<String> {
+    let mut lines = vec![];
+    for paragraph in s.lines() {
+        let mut line = String::new();
+        for word in paragraph.split_whitespace() {
+            if !line.is_empty() && line.chars().count() + word.chars().count() + 1 > width {
+                lines.push(std::mem::take(&mut line));
+            }
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            for ch in word.chars() {
+                if line.chars().count() == width {
+                    lines.push(std::mem::take(&mut line));
+                }
+                line.push(ch);
+            }
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+fn layout(g: &Game) -> (Canvas<'_>, f32) {
+    let (w, h) = (g.area.size.x, g.area.size.y);
+    let wide = w > h * 1.15;
+    let small = wide && !matches!(g.screen, Screen::Home | Screen::Ready | Screen::Run);
+    let k = if small { h / 756. } else { 1. };
+    let mut c = Canvas {
+        g,
+        layers: vec![],
+        hits: vec![],
+        scroll: 0.,
+        center: w / (2. * k),
+        w: if wide && g.screen == Screen::Home {
+            (w * 0.4).min(386.)
+        } else {
+            380.
+        },
+        h: h / k,
+        wide,
+    };
+    match g.screen {
+        Screen::Home => c.home(),
+        Screen::Ready | Screen::Run => c.race(),
+        _ => c.other(),
+    }
+    (c, k)
+}
+
+pub fn draw(mut cmd: Commands, mut hud: ResMut<Hud>, g: Res<Game>) {
+    let (c, k) = layout(&g);
+    let scale = g.area.scale * k;
+    let origin = if g.area.split.is_some() {
+        Vec2::ZERO
+    } else {
+        g.area.origin
+    };
+    if hud.pixel != scale || hud.origin != origin {
+        for (e, _) in hud.last.drain(..) {
+            cmd.entity(e).despawn();
+        }
+        hud.pixel = scale;
+        hud.origin = origin;
+    }
+    hud.regions = c
+        .hits
+        .into_iter()
+        .map(|(r, a)| (Rect::from_corners(r.min * k, r.max * k), a))
+        .collect();
+    hud.max_scroll = c.scroll;
+    if hud.last.len() > c.layers.len() {
+        for (e, _) in hud.last.drain(c.layers.len()..) {
+            cmd.entity(e).despawn();
+        }
+    }
+    for (i, l) in c.layers.into_iter().enumerate() {
+        if let Some((e, prev)) = hud.last.get(i) {
+            if prev == &l {
+                continue;
+            }
+            cmd.entity(*e).despawn();
+        }
+        let r = l.rect;
+        let mut node = Node {
+            position_type: PositionType::Absolute,
+            left: px(origin.x + r.min.x * scale),
+            top: px(origin.y + r.min.y * scale),
+            width: px(r.width() * scale),
+            height: px(r.height() * scale),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        };
+        let tr = UiTransform::from_rotation(Rot2::radians(l.angle));
+        let z = GlobalZIndex(i as i32);
+        let id = match &l.paint {
+            Paint::Block(rgb, radius, a) => {
+                node.border_radius = BorderRadius::all(px(*radius * scale));
+                cmd.spawn((node, tr, z, BackgroundColor(color(*rgb).with_alpha(*a))))
+                    .id()
+            }
+            Paint::Image(a) => {
+                node.border_radius = BorderRadius::all(px(12. * scale));
+                cmd.spawn((node, tr, z, ImageNode::new(hud.images[*a as usize].clone())))
+                    .id()
+            }
+            Paint::Label(text, rgb, size, heading) => {
+                let font = if *heading {
+                    hud.heavy.clone()
+                } else {
+                    hud.font.clone()
+                };
+                cmd.spawn((node, tr, z))
+                    .with_children(|p| {
+                        p.spawn((
+                            Text::new(text),
+                            TextFont {
+                                font: font.into(),
+                                font_size: FontSize::Px((*size * scale).round()),
+                                ..default()
+                            },
+                            TextLayout::no_wrap().with_justify(Justify::Center),
+                            TextColor(color(*rgb)),
+                        ));
+                    })
+                    .id()
+            }
+        };
+        if i == hud.last.len() {
+            hud.last.push((id, l));
+        } else {
+            hud.last[i] = (id, l);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::control::{advance, parents_held, pointer};
+    use super::*;
+    use bevy::input::touch::TouchPhase::{Canceled, Ended, Moved, Started};
+
+    fn isolated() -> (Game, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut game = Game::new(
+            Store::load(dir.path().to_owned(), 2),
+            Updater::desktop(),
+            Some(|| {}),
+            None,
+        );
+        game.area.size = Vec2::new(410., 820.);
+        (game, dir)
+    }
+    fn buttons(g: &Game) -> Hud {
+        let (c, k) = layout(g);
+        Hud {
+            font: default(),
+            heavy: default(),
+            images: vec![],
+            regions: c
+                .hits
+                .into_iter()
+                .map(|(r, a)| (Rect::from_corners(r.min * k, r.max * k), a))
+                .collect(),
+            last: vec![],
+            max_scroll: c.scroll,
+            pixel: 1.,
+            origin: default(),
+        }
+    }
+    fn center(ui: &Hud, act: Act) -> Vec2 {
+        ui.regions
+            .iter()
+            .find_map(|(r, a)| (*a == act).then_some(r.center()))
+            .unwrap_or_else(|| panic!("Missing action {act:?}"))
+    }
+    fn tap(g: &mut Game, act: Act) {
+        let ui = buttons(g);
+        let p = center(&ui, act);
+        pointer(g, &ui, 12, p, Started);
+        pointer(g, &ui, 12, p, Ended);
+    }
+    #[test]
+    fn real_menu_hit_regions_hold_pause_cancel_and_two_fingers() {
+        let (mut g, _dir) = isolated();
+        tap(&mut g, Act::Race);
+        assert_eq!(g.screen, Screen::Ready);
+        let ui = buttons(&g);
+        pointer(&mut g, &ui, 11, Vec2::new(130., 230.), Started);
+        assert_eq!(g.screen, Screen::Ready);
+        let point = Vec2::new(72., 644.);
+        pointer(&mut g, &ui, 11, point, Started);
+        pointer(&mut g, &ui, 13, point + Vec2::X * 88., Started);
+        assert_eq!(g.input.stick.unwrap().id, 11);
+        advance(&mut g, 1. / 30.);
+        assert_eq!(g.session.tick, 2);
+        assert!(g.session.runners[0].s > 0.);
+        let ui = buttons(&g);
+        let at = center(&ui, Act::Pause);
+        pointer(&mut g, &ui, 13, at, Started);
+        pointer(&mut g, &ui, 13, at, Ended);
+        assert_eq!(g.screen, Screen::Pause);
+        let before = (g.session.tick, g.session.lava_y());
+        advance(&mut g, 30.);
+        assert_eq!(before, (g.session.tick, g.session.lava_y()));
+        tap(&mut g, Act::Resume);
+        assert_eq!(g.screen, Screen::Run);
+        assert!(g.input.stick.is_none());
+        pointer(&mut g, &ui, 11, point, Started);
+        pointer(&mut g, &ui, 11, point, Canceled);
+        assert_eq!(g.screen, Screen::Pause);
+        assert!(g.input.stick.is_none());
+        tap(&mut g, Act::Go(Screen::Abandon));
+        tap(&mut g, Act::Back);
+        assert_eq!(g.screen, Screen::Pause);
+        tap(&mut g, Act::Go(Screen::Abandon));
+        tap(&mut g, Act::Go(Screen::Home));
+        assert_eq!(g.screen, Screen::Home);
+    }
+    #[test]
+    fn parent_hold_requires_2s_continuously_and_another_confirmation() {
+        let (mut g, _dir) = isolated();
+        tap(&mut g, Act::Go(Screen::Settings));
+        tap(&mut g, Act::Parents);
+        assert_eq!(g.screen, Screen::Settings);
+        let ui = buttons(&g);
+        let button = center(&ui, Act::Parents);
+        pointer(&mut g, &ui, 1, button, Started);
+        g.clock = 1.999;
+        assert!(!parents_held(&g));
+        g.clock = 2.;
+        assert!(parents_held(&g));
+        pointer(&mut g, &ui, 1, button + Vec2::Y * 15., Moved);
+        assert!(!parents_held(&g));
+        g.act(Act::Parents);
+        assert_eq!(g.screen, Screen::Confirm);
+        assert!(
+            buttons(&g)
+                .regions
+                .iter()
+                .all(|(_, a)| !matches!(a, Act::Update(_)))
+        );
+        tap(&mut g, Act::Go(Screen::Updates));
+        tap(&mut g, Act::Back);
+        assert_eq!(g.screen, Screen::Settings);
+        assert_eq!(g.store.data.active, 0);
+    }
+    #[test]
+    fn scrolling_never_activates_a_card_and_all_cards_are_reachable() {
+        let (mut g, _dir) = isolated();
+        let ui = buttons(&g);
+        let first = center(&ui, Act::Go(Screen::Select(Arena::LavaRise)));
+        pointer(&mut g, &ui, 1, first, Started);
+        pointer(&mut g, &ui, 1, first - Vec2::Y * 14., Moved);
+        pointer(&mut g, &ui, 1, first, Ended);
+        assert_eq!(g.screen, Screen::Home);
+        g.scroll = ui.max_scroll;
+        let ui = buttons(&g);
+        let a = Arena::ALL[count() - 1];
+        let last = center(&ui, Act::Go(Screen::Select(a)));
+        assert!(last.y < g.area.size.y && last.y > 0.);
+        tap(&mut g, Act::Go(Screen::Select(a)));
+        tap(&mut g, Act::Train(a, 0));
+        assert_eq!(g.session.arena, a);
+        assert_eq!(g.session.tick, 0);
+    }
+    #[test]
+    fn training_ghost_is_earned_from_the_same_session_and_persists_after_restart() {
+        let (mut g, dir) = isolated();
+        g.train(Arena::LavaRise, 0, false);
+        g.start();
+        for _ in 0..2400 {
+            if g.screen != Screen::Run {
+                break;
+            }
+            g.tick(Input {
+                held: true,
+                ..default()
+            });
+        }
+        assert_eq!(g.session.outcome, Outcome::Completed);
+        g.store = Store::load(dir.path().to_owned(), 2);
+        g.go(Screen::Select(Arena::LavaRise));
+        tap(&mut g, Act::Ghost(Arena::LavaRise));
+        assert!(g.ghost.as_ref().unwrap().compatible(&g.session));
+        assert_eq!(g.store.slot().cups, 0);
+        assert!(g.store.slot().unlocked().stripe);
+        g.race();
+        assert!(g.ghost.is_none());
+    }
+    #[test]
+    fn no_overlapping_actions_on_settings_dual_screen_and_portrait() {
+        let (mut g, _dir) = isolated();
+        for size in [
+            Vec2::new(410., 744.),
+            Vec2::new(410., 911.),
+            Vec2::new(780., 744.),
+            Vec2::new(796., 416.),
+        ] {
+            g.area.size = size;
+            for screen in [
+                Screen::Settings,
+                Screen::Slots,
+                Screen::Select(Arena::LavaRise),
+                Screen::Confirm,
+                Screen::Closet,
+                Screen::Pause,
+                Screen::Quit,
+            ] {
+                g.go(screen);
+                let ui = buttons(&g);
+                for (i, (r, a)) in ui.regions.iter().enumerate() {
+                    assert!(
+                        r.min.min_element() >= 0. && r.max.cmple(size).all(),
+                        "{a:?} {r:?} {size:?}"
+                    );
+                    for (other, b) in &ui.regions[..i] {
+                        assert!(
+                            r.intersect(*other).is_empty(),
+                            "{screen:?} {a:?} {b:?} {size:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
