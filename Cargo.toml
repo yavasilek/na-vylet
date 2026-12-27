@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/*", "xtask"]
+exclude = ["vendor/wgpu-hal"]
 resolver = "3"
 default-members = ["crates/desktop"]
 
@@ -10,6 +11,10 @@ bevy = { version = "=0.20.1", default-features = false, features = [
   "bevy_ui", "bevy_ui_render", "bevy_text", "bevy_sprite_render", "bevy_window",
   "bevy_audio", "wav", "png", "x11", "keyboard", "touch", "mouse", "android-game-activity"
 ] }
+
+[patch.crates-io]
+# Mali Vulkan descriptor-pool recovery, gfx-rs/wgpu#10264. See vendor/wgpu-hal/PATCH.md.
+wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [profile.dev]
 debug = 0

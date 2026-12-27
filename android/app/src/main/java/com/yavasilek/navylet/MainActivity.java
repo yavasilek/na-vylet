@@ -70,6 +70,16 @@ public final class MainActivity extends GameActivity {
         super.onStop();
     }
 
+    @Override protected void onDestroy() {
+        super.onDestroy();
+        // GameActivity has joined android_main. Bevy's AndroidApp and the winit
+        // event loop are process-wide singletons and cannot be created twice.
+        // Retire this runtime only on a final finish, never on pause or stop.
+        if (isFinishing()) {
+            System.exit(0);
+        }
+    }
+
     private void layoutChanged(WindowLayoutInfo layout) {
         hinge = null;
         for (DisplayFeature feature : layout.getDisplayFeatures()) {

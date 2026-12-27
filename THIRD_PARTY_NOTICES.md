@@ -13,6 +13,7 @@
 ## Сборка и библиотеки
 
 - [Bevy 0.20.1](https://github.com/bevyengine/bevy/tree/v0.20.1) и компоненты рендера Bevy — авторы Bevy, MIT или Apache-2.0. Проверяйте точные версии всех Rust-пакетов в [Cargo.lock](Cargo.lock).
+- [wgpu-hal 30.0.2](vendor/wgpu-hal/PATCH.md) — авторы wgpu, [MIT](vendor/wgpu-hal/LICENSE.MIT) или [Apache-2.0](vendor/wgpu-hal/LICENSE.APACHE). Включены исправления библиотечного кода для драйверов Vulkan.
 - [android-activity](https://github.com/rust-mobile/android-activity), [jni-rs](https://github.com/jni-rs/jni-rs), [Serde](https://serde.rs/), [reqwest](https://github.com/seanmonstar/reqwest), [RustCrypto SHA-2](https://github.com/RustCrypto/hashes) — MIT или Apache-2.0. [Tokio](https://github.com/tokio-rs/tokio) распространяется на условиях MIT.
 - Gradle Wrapper 8.13 в `android/gradle/wrapper`, AndroidX Games Activity 4.4.0, AppCompat 1.7.1, Activity 1.11.0, Window Java 1.5.1 и Android Gradle Plugin 8.13.2 — [Apache License 2.0](android/licenses/Apache-2.0.txt). Авторские права принадлежат соответствующим участникам Gradle и Android Open Source Project.
 - Перечень Cargo с версиями, авторами и лицензиями для двух целей формирует `scripts/Dependency-Notices.ps1`. Перед распространением сверьте их с фактической сборкой и условиями транзитивных библиотек.
