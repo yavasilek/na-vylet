@@ -8,7 +8,9 @@ use std::{
 };
 
 mod balloons;
+mod circuit;
 mod keeper;
+mod lander;
 mod maze;
 mod motion;
 mod rivals;
@@ -44,6 +46,8 @@ enum Shape {
     Slope,
     Alps,
     Balloon,
+    Space,
+    Elbow,
 }
 use Shape::*;
 struct Item {
@@ -561,6 +565,8 @@ pub fn setup(
     mesh.insert(Slope, meshes.add(slalom::slope()));
     mesh.insert(Alps, meshes.add(slalom::alps()));
     mesh.insert(Balloon, meshes.add(balloons::mesh()));
+    mesh.insert(Space, meshes.add(lander::mesh()));
+    mesh.insert(Elbow, meshes.add(circuit::elbow()));
     mesh.insert(Rim, meshes.add(stadium::disc_rim()));
     mesh.insert(Arena, meshes.add(stadium::stadium(false)));
     let mut mat = HashMap::new();
@@ -634,6 +640,13 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
     if std::env::var_os("NAVYLET_CARDS").is_some() && std::env::var_os("NAVYLET_CAPTURE").is_some()
     {
         match s.arena {
+            ArenaId::MoonLanding => {
+                let p = v(0., s.lander_state().unwrap().altitude + 0.91, 0.);
+                return Transform::from_translation(p + v(0.82, 0.48, 4.95)).looking_at(p, Vec3::Y);
+            }
+            ArenaId::PowerGrid => {
+                return Transform::from_xyz(0., 7.44, 2.6).looking_at(v(0., 0., 0.32), Vec3::Y);
+            }
             ArenaId::TowerStack => {
                 return Transform::from_xyz(-3.2, 4.65, 4.6).looking_at(v(0., 2.12, -2.6), Vec3::Y);
             }
@@ -678,6 +691,25 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
         ArenaId::ChaseMaze => (pos + v(0., 10.8, 4.8) * span, pos + v(0., 0., -1.2)),
         ArenaId::StarHunt => return super::floor::View::hunt(g.area).camera,
         ArenaId::BalloonPop => return super::floor::View::balloons(g.area).camera,
+        ArenaId::PowerGrid => {
+            return super::floor::View::circuit(g.area, s.circuit_state().unwrap().size).camera;
+        }
+        ArenaId::MoonLanding => {
+            let wide = aspect > 1.15;
+            let area = g.area;
+            let center = area.viewport.center();
+            let focus = area.size * 0.5 + Vec2::Y * if wide { 36. } else { 10. };
+            let focal = area.viewport.height() * 0.5 / (super::floor::fov(aspect) * 0.5).tan();
+            let scale =
+                ((area.size.y - if wide { 86. } else { 333. }) / 12.6).min(area.size.x / 7.8);
+            let axis = v(0., 1.55, 13.8).normalize();
+            let target = v(0., 5.0, 0.);
+            let mut camera = Transform::from_translation(target + axis * (focal / scale))
+                .looking_at(target, Vec3::Y);
+            camera.translation +=
+                camera.rotation * v(center.x - focus.x, focus.y - center.y, 0.) / scale;
+            return camera;
+        }
         ArenaId::TowerStack => {
             let look = v(0., 3.55, -2.6);
             (look + v(0., 4.8, 12.6) * (0.77 / aspect).max(1.), look)
@@ -816,6 +848,8 @@ pub fn draw(
                 | ArenaId::GoalKeeper
                 | ArenaId::TowerStack
                 | ArenaId::BalloonPop
+                | ArenaId::MoonLanding
+                | ArenaId::PowerGrid
         );
     f.scene = g.scene;
     let (mut tr, mut projection, mut msaa) = cam.into_inner();
@@ -837,7 +871,9 @@ pub fn draw(
         base: Vec3::ZERO,
         q: ID,
     };
-    b.shape(Arena, Vec3::Z * scenery_z, ID, Vec3::ONE, 0);
+    if menu || !matches!(s.arena, ArenaId::MoonLanding | ArenaId::PowerGrid) {
+        b.shape(Arena, Vec3::Z * scenery_z, ID, Vec3::ONE, 0);
+    }
     let v = Vec3::new;
     if menu {
         b.shape(Drum, v(0., -0.23, 0.), ID, v(3.6, 0.46, 3.6), 0x372385);
@@ -940,6 +976,12 @@ pub fn draw(
         } else if s.arena == ArenaId::BalloonPop {
             balloons::draw(&mut b, &g);
             &[][..]
+        } else if s.arena == ArenaId::MoonLanding {
+            lander::draw(&mut b, &g);
+            &[][..]
+        } else if s.arena == ArenaId::PowerGrid {
+            circuit::draw(&mut b, &g);
+            &[][..]
         } else {
             f.parts.as_slice()
         };
@@ -983,7 +1025,11 @@ pub fn draw(
         }
         let individual = matches!(
             s.arena,
-            ArenaId::GoalKeeper | ArenaId::TowerStack | ArenaId::BalloonPop
+            ArenaId::GoalKeeper
+                | ArenaId::TowerStack
+                | ArenaId::BalloonPop
+                | ArenaId::MoonLanding
+                | ArenaId::PowerGrid
         );
         if let Some(ghost) = &g.ghost
             && !individual
@@ -1018,7 +1064,9 @@ pub fn draw(
         let fraction = f.exit_clock.fraction(s.tick, g.accumulator);
         let departure = |r: &rules::Runner| rivals::departure(r, s.tick, fraction, animate_exits);
         for (i, r) in s.runners.iter().enumerate() {
-            if i != 0 && individual {
+            if matches!(s.arena, ArenaId::MoonLanding | ArenaId::PowerGrid)
+                || (i != 0 && individual)
+            {
                 // Each competitor has a separate field. The HUD shows the leading score.
                 continue;
             }

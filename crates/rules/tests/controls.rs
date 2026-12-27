@@ -104,6 +104,14 @@ impl Driver {
                     ..Input::default()
                 }
             }
+            MoonLanding => Input {
+                held: g.lander_state().unwrap().brake,
+                ..Input::default()
+            },
+            PowerGrid => Input {
+                tile: g.circuit_state().unwrap().next_turn(),
+                ..Input::default()
+            },
             BalloonPop => {
                 let b = g.balloon_state().unwrap();
                 let i = b.symbols.iter().position(|&n| n == b.target).unwrap();
@@ -222,7 +230,7 @@ fn play(g: &mut Session) {
 }
 
 #[test]
-fn all_84_training_modes_can_be_completed_by_visible_cues() {
+fn all_96_training_modes_can_be_completed_by_visible_cues() {
     for arena in ARENAS {
         for variant in 0..3 {
             for difficulty in [Pro, Rookie] {
@@ -348,7 +356,7 @@ fn checkpoint_rewind_discards_the_abandoned_ghost_segment() {
 }
 
 #[test]
-fn eight_arenas_are_playable_across_100_seeds() {
+fn ten_arenas_are_playable_across_100_seeds() {
     for seed in 0..100 {
         for arena in [
             ChaseMaze,
@@ -359,6 +367,8 @@ fn eight_arenas_are_playable_across_100_seeds() {
             GoalKeeper,
             TowerStack,
             BalloonPop,
+            MoonLanding,
+            PowerGrid,
         ] {
             for variant in 0..3 {
                 for difficulty in [Pro, Rookie] {

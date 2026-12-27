@@ -104,7 +104,7 @@ impl Canvas<'_> {
         let player = format!("Профиль {}   •   {name}", profile + 1);
         let cups = format!("Кубки {}", slot.cups);
         let (levels, modes) = if wide {
-            let y = top + 5.;
+            let y = top - 12.;
             self.text(rect(x, y, width * 0.4, 56.), "Мои рекорды", 42., WHITE);
             self.text(
                 rect(x - width * 0.35, y, width * 0.28, 44.),
@@ -120,11 +120,11 @@ impl Canvas<'_> {
                 WHITE,
             );
             (
-                rect(x - offset, top + 96., column, 104.),
-                rect(x + offset, top + 96., column, 104.),
+                rect(x - offset, top + 76., column, 104.),
+                rect(x + offset, top + 76., column, 104.),
             )
         } else if compact {
-            // Put the profile beside the title so fourteen rows still fit
+            // Put the profile beside the title so sixteen rows still fit
             // without reducing any of the tap targets.
             self.text(
                 rect(x - 99., top - 15., 182., 46.),
@@ -167,13 +167,22 @@ impl Canvas<'_> {
             scores.len()
         };
         let footer = if wide {
-            94.
+            84.
         } else if compact {
             36.
         } else {
             42.
         };
-        let table_top = top + if compact { 156. } else { 210. };
+        // Leave 448 units for 16 rows on a 744-high portrait canvas, and
+        // 396 for two columns of eight on a 756-high landscape canvas.
+        let table_top = top
+            + if wide {
+                172.
+            } else if compact {
+                156.
+            } else {
+                210.
+            };
         let row_space = bottom - footer - table_top;
         let pitch = (row_space / rows as f32).min(56. * k);
         // The ribbons are taller than the disc. Keep both inside the row.
@@ -186,7 +195,7 @@ impl Canvas<'_> {
         };
         self.text(
             if wide {
-                rect(x, start - 31., width, 46.)
+                rect(x, start - 22., width, 40.)
             } else {
                 rect(x - 57., heading, w - 114., heading_height)
             },
@@ -250,7 +259,7 @@ impl Canvas<'_> {
             .filter(|&item| item)
             .count();
         let (caption, meter, back) = if wide {
-            let y = bottom - 28.;
+            let y = bottom - 24.;
             (
                 rect(x - offset - 67. * k, y, column - 134. * k, 30. * k),
                 rect(x - offset + column * 0.5 - 65. * k, y, 118. * k, 9. * k),
@@ -352,17 +361,21 @@ mod tests {
             );
         }
         if stage() >= 5 {
-            assert_eq!(count(), 14);
+            assert_eq!(count(), 16);
         }
         for size in [
             Vec2::new(410., 744.),
             Vec2::new(410., 760.),
             Vec2::new(410., 803.),
             Vec2::new(410., 804.),
+            Vec2::new(410., 867.),
+            Vec2::new(410., 868.),
             Vec2::new(410., 911.),
             Vec2::new(410., 1028.),
             Vec2::new(410., 1140.),
             Vec2::new(410., 1210.),
+            Vec2::new(410., 1252.),
+            Vec2::new(410., 1400.),
             Vec2::new(780., 744.),
             Vec2::new(790., 680.),
             Vec2::new(796., 416.),
@@ -427,12 +440,30 @@ mod tests {
                 assert!(medal.max.x < name.min.x && name.max.x < time.min.x);
                 assert!((name.center().y - time.center().y).abs() < 0.1);
                 assert!(medal.min.y < name.center().y && name.center().y < medal.max.y);
+                if canvas.wide && count() == 16 {
+                    let first_column = i < 8;
+                    assert_eq!(name.center().x < canvas.center, first_column);
+                    if !first_column {
+                        let other = label(Arena::ALL[i - 8].title());
+                        assert!((other.center().y - name.center().y).abs() < 0.1);
+                        assert!(other.max.x < name.min.x);
+                    }
+                }
                 if !canvas.wide && i > 0 {
                     let previous = label(Arena::ALL[i - 1].title());
                     let spacing = name.center().y - previous.center().y;
-                    assert!(spacing >= 32., "{size:?} {spacing}");
-                    if size.y >= 1028. {
-                        assert!(spacing >= 47.9, "{size:?} {spacing}");
+                    let expected_minimum = if size.y >= 1124. {
+                        48.
+                    } else if size.y >= 1028. {
+                        42.
+                    } else if size.y >= 808. {
+                        32.
+                    } else {
+                        28.
+                    };
+                    assert!(spacing >= expected_minimum, "{size:?} {spacing}");
+                    if count() == 16 && size.y == 744. {
+                        assert!((spacing - 28.).abs() < 0.1);
                     }
                     if size.y >= 356. + 56. * count() as f32 {
                         assert!((spacing - 56.).abs() < 0.1);

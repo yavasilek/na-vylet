@@ -16,11 +16,33 @@ impl Controller {
             Self::Idle => "Без ввода",
         }
     }
-    fn input(self, s: &Session) -> Input {
+    fn input(self, s: &Session, braking: &mut bool) -> Input {
         if matches!(self, Self::Idle) {
             return Input::default();
         }
         let imperfect = matches!(self, Self::Delayed);
+        if let Some(l) = s.lander_state() {
+            if !imperfect || s.tick.is_multiple_of(12) {
+                *braking = l.brake;
+            }
+            return Input {
+                held: *braking,
+                ..Input::default()
+            };
+        }
+        if let Some(c) = s.circuit_state() {
+            if !s.tick.is_multiple_of(if imperfect { 47 } else { 19 }) {
+                return Input::default();
+            }
+            let mut tile = c.next_turn();
+            if imperfect && (s.seed + c.turns as u64).is_multiple_of(6) {
+                tile = tile.map(|i| (i + 1) % (c.size * c.size) as u8);
+            }
+            return Input {
+                tile,
+                ..Input::default()
+            };
+        }
         if let Some(t) = s.tower_state() {
             let n = (t.placed + t.missed) as u64;
             let late = (s.seed + 3 * n).is_multiple_of(7);
@@ -139,8 +161,9 @@ fn simulate(arena: ArenaId) {
             for &seed in &seeds {
                 let mut s = Session::tournament(difficulty, seed, shuffle);
                 assert_eq!(s.arena, arena);
+                let mut braking = false;
                 while s.outcome == RoundOutcome::Running {
-                    s.step(controller.input(&s));
+                    s.step(controller.input(&s, &mut braking));
                 }
                 let r = &s.runners[0];
                 times.push(r.finish_tick.or(r.out_tick).unwrap());
@@ -196,6 +219,14 @@ fn main() {
     simulate(ArenaId::BalloonPop);
     println!(
         "\nЭталон сразу нажимает на шар с нужным знаком. Неточный контроллер выбирает раз в 82 тика и в одном случае из пяти нажимает соседний шар."
+    );
+    simulate(ArenaId::MoonLanding);
+    println!(
+        "\nЭталон меняет тягу сразу по сигналу. Неточный контроллер проверяет сигнал каждые 12 тиков и удерживает решение между проверками."
+    );
+    simulate(ArenaId::PowerGrid);
+    println!(
+        "\nОба контроллера ищут маршрут только по форме трубок и положению контактов. Эталон поворачивает плитку раз в 19 тиков. Неточный контроллер делает ход раз в 47 тиков и раз в шесть ходов выбирает соседнюю по номеру плитку."
     );
     println!(
         "\nВремя игрока фиксируется до ускоренного расчёта остальных участников. Прочерк означает отсутствие наблюдений. Эти данные характеризуют программные контроллеры. Для оценки сложности и удобства управления нужны игровые сеансы с людьми на телефоне."

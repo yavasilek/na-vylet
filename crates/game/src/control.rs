@@ -76,6 +76,9 @@ pub struct Touch {
 pub struct Controls {
     pub stick: Option<Touch>,
     floor_press: Option<(u32, u8)>,
+    // Several quick taps on a corner must produce several quarter turns.
+    circuit_turns: std::collections::VecDeque<u8>,
+    pub(super) cursor: Option<usize>,
     // Keep the last thumb position until physics samples it, even for a very short tap.
     ski_target: Option<f32>,
     pub press: Option<Touch>,
@@ -106,6 +109,9 @@ impl Controls {
     pub(super) fn take(&mut self) -> Input {
         let axes = self.axes();
         let mut i = std::mem::take(&mut self.next);
+        if let Some(tile) = self.circuit_turns.pop_front() {
+            i.tile = Some(tile);
+        }
         i.held |= self.stick.is_some() || self.space || self.keys != Vec2::ZERO;
         i.x = axes.x;
         i.forward = axes.y;
@@ -179,6 +185,8 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         | Arena::SymbolFloor
                         | Arena::StarHunt
                         | Arena::IceSlalom
+                        | Arena::MoonLanding
+                        | Arena::PowerGrid
                         | Arena::StopGo
                         | Arena::Pentasprint
                 );
@@ -187,6 +195,16 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     return;
                 }
                 if g.input.stick.is_some() && stick {
+                    return;
+                }
+                if let Some(board) = g.session.circuit_state() {
+                    if let Some(tile) = floor::View::circuit(g.area, board.size).pick_circuit(local)
+                    {
+                        g.start();
+                        g.input.stick = Some(t);
+                        g.input.cursor = None;
+                        g.input.circuit_turns.push_back(tile);
+                    }
                     return;
                 }
                 if let Some(state) = g.session.balloon_state() {
@@ -273,7 +291,7 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 }
                 // Only a live hold is movement on the signal track. A
                 // press AND release between ticks must not trip a red light.
-                if g.session.arena == Arena::StopGo {
+                if matches!(g.session.arena, Arena::StopGo | Arena::MoonLanding) {
                     g.input.next.held = false;
                 }
                 // Commit on release, never on a drag, hold across waves or
@@ -463,7 +481,22 @@ pub fn step(
         } else {
             0
         };
-        if keys.any_just_pressed([Space, KeyW, ArrowUp, ArrowDown, KeyS]) || side != 0 {
+        if let Some(board) = g.session.circuit_state() {
+            let n = board.size;
+            let cursor = g.input.cursor.unwrap_or(board.start);
+            let dy = i32::from(keys.any_just_pressed([KeyS, ArrowDown]))
+                - i32::from(keys.any_just_pressed([KeyW, ArrowUp]));
+            if dy != 0 || side != 0 || keys.just_pressed(Space) {
+                let col = (cursor % n).saturating_add_signed(side as isize).min(n - 1);
+                let row = (cursor / n).saturating_add_signed(dy as isize).min(n - 1);
+                let tile = row * n + col;
+                g.input.cursor = Some(tile);
+                if keys.just_pressed(Space) {
+                    g.start();
+                    g.input.circuit_turns.push_back(tile as u8);
+                }
+            }
+        } else if keys.any_just_pressed([Space, KeyW, ArrowUp, ArrowDown, KeyS]) || side != 0 {
             let start_only = start_only(g);
             g.start();
             if let Some(b) = g.session.balloon_state() {

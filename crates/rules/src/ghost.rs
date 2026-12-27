@@ -15,7 +15,7 @@ pub struct Ghost {
     pub ticks: u32,
     pub timer: bool,
     samples: Vec<[i16; 3]>,
-    // Compare throws and saves by score, without obstructing the court or goal.
+    // One timestamp per point, including simultaneous connections on the grid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     hit_ticks: Vec<u32>,
 }
@@ -68,14 +68,9 @@ impl Recording {
         if tick <= MAX_TICKS && tick.is_multiple_of(STRIDE) {
             self.samples.push(quantize(r));
         }
-        let hits = r
-            .toss
-            .hits
-            .max(r.keeper.saves)
-            .max(r.tower.placed)
-            .max(r.balloons.popped);
+        let hits = r.points();
         if tick <= MAX_TICKS && hits > self.hit_ticks.len() {
-            self.hit_ticks.push(tick);
+            self.hit_ticks.resize(hits, tick);
         }
     }
     pub fn rewind(&mut self, tick: u32) {

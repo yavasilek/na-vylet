@@ -4,7 +4,7 @@ const HIT: u32 = 0x49f6a4;
 const RETRY: u32 = 0xff98b6;
 
 impl Canvas<'_> {
-    fn opponent(&mut self, total: usize) {
+    pub(super) fn opponent(&mut self, total: usize) {
         let g = self.g;
         let other = if let Some(ghost) = &g.ghost {
             Some(("Призрак", ghost.hits_at(g.session.tick)))

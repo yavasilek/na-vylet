@@ -60,6 +60,21 @@ fn build_tower(session: &mut Session, levels: usize) {
     panic!("tower capture did not reach level {levels}");
 }
 
+fn light_chain(session: &mut Session, target: usize) {
+    for _ in 0..60 {
+        let c = session.circuit_state().unwrap();
+        if c.powered >= target || c.lit {
+            return;
+        }
+        let tile = c.next_turn().expect("connected route");
+        session.step(Input {
+            tile: Some(tile),
+            ..default()
+        });
+    }
+    panic!("unreachable circuit length {target}");
+}
+
 fn record(
     mut cmd: Commands,
     mut run: ResMut<Run>,
@@ -146,6 +161,12 @@ fn record(
         "balloons",
         "balloon-wave",
         "balloon-pop",
+        "lander",
+        "lander-mars",
+        "lander-comet",
+        "circuit",
+        "circuit-spiral",
+        "circuit-help",
     ];
     let end = if run.thumbs {
         Arena::ALL.len() as u32
@@ -241,6 +262,17 @@ fn record(
     if run.thumbs {
         if frame == 0 {
             g.session = Session::training(Arena::ALL[n as usize], Level::Rookie, 27, 0);
+            if g.session.arena == Arena::MoonLanding {
+                for i in 0..79 {
+                    g.session.step(Input {
+                        held: i >= 70,
+                        ..default()
+                    });
+                }
+            }
+            if g.session.arena == Arena::PowerGrid {
+                light_chain(&mut g.session, 6);
+            }
             if g.session.arena == Arena::TowerStack {
                 build_tower(&mut g.session, 4);
             }
@@ -584,10 +616,44 @@ fn record(
                     }
                 }
             }
+            52..=54 => {
+                g.session =
+                    Session::training(Arena::MoonLanding, Level::Rookie, 27, (n - 52) as u8);
+                g.ready();
+                if n != 52 {
+                    g.start();
+                    while !g.session.lander_state().unwrap().brake {
+                        g.session.step(default());
+                        assert!(g.session.tick < 270);
+                    }
+                    if n == 53 {
+                        for _ in 0..16 {
+                            g.session.step(Input {
+                                held: true,
+                                ..default()
+                            });
+                        }
+                    }
+                }
+            }
+            55..=57 => {
+                g.session = Session::training(
+                    Arena::PowerGrid,
+                    if n == 55 { Level::Rookie } else { Level::Pro },
+                    27,
+                    (n - 55) as u8,
+                );
+                g.session.set_assistance(n == 57);
+                g.ready();
+                if n != 55 {
+                    g.start();
+                    light_chain(&mut g.session, if n == 56 { 10 } else { 5 });
+                }
+            }
             _ => {}
         }
     }
-    if (24..=51).contains(&n) {
+    if (24..=57).contains(&n) {
         // Cancel this frame's dt before the input system advances the clock.
         g.accumulator = -time.delta_secs_f64();
     }

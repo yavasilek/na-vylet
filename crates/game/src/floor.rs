@@ -21,6 +21,43 @@ impl View {
     pub fn hunt(area: Area) -> Self {
         Self::frame(area, 0, 5.25)
     }
+    pub fn circuit(area: Area, size: usize) -> Self {
+        let Vec2 { x: w, y: h } = area.size;
+        let wide = w > h * 1.15;
+        let center = area.viewport.center();
+        let focal = area.viewport.height() * 0.5 / (fov(w / h) * 0.5).tan();
+        let space = if wide {
+            (w - 396.).min(h - 88.)
+        } else {
+            (w - 10.).min(h - 305.)
+        };
+        let focus = Vec2::new(w * 0.5, h * 0.5 + if wide { 36. } else { 33. });
+        let scale = space / (size as f32 * FLOOR_CELL + 2.52);
+        let camera = Transform::from_xyz(
+            (center.x - focus.x) / scale,
+            focal / scale,
+            (center.y - focus.y) / scale,
+        )
+        .with_rotation(Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2));
+        Self {
+            camera,
+            center,
+            focal,
+            size,
+        }
+    }
+    pub fn cell(&self, index: usize) -> Vec2 {
+        let pos = |i: usize| (i as f32 + 0.5 - self.size as f32 * 0.5) * FLOOR_CELL;
+        self.project([pos(index % self.size), 0.12, pos(index / self.size)])
+    }
+    // The circuit has its first row at -Z. Use the visible tops of the
+    // tiles as the input plane and leave the two outer terminals inert.
+    pub fn pick_circuit(&self, at: Vec2) -> Option<u8> {
+        let stride = self.cell(1).x - self.cell(0).x;
+        let uv = (at - self.cell(0)) / stride + Vec2::splat(0.5);
+        (uv.min_element() >= 0. && uv.max_element() < self.size as f32)
+            .then(|| (uv.y as usize * self.size + uv.x as usize) as u8)
+    }
     // Keep the balloon plane parallel to the screen. The HUD and the hit
     // regions use this same projection, including on asymmetric fold panes.
     pub fn balloons(area: Area) -> Self {

@@ -5,6 +5,7 @@ mod challenges;
 mod penta;
 mod reaction;
 mod records;
+mod space;
 mod sports;
 mod tiles;
 use bevy::ui::widget::ImageNode;
@@ -413,7 +414,7 @@ impl Canvas<'_> {
                 WHITE,
             );
             self.hits.push((card, Act::Go(Screen::Select(a))));
-            if matches!(a, Arena::TowerStack | Arena::BalloonPop) && !p.won(a) {
+            if matches!(a, Arena::MoonLanding | Arena::PowerGrid) && !p.won(a) {
                 let badge = rect(card.min.x + 42., card.max.y - 19., 66., 23.);
                 self.panel(badge, GOLD, 8.);
                 self.text(badge, "НОВОЕ", 13., NAVY);
@@ -489,6 +490,14 @@ impl Canvas<'_> {
             self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
         }
         let minimal = g.area.size.y < 550.;
+        if let Some(state) = s.lander_state() {
+            self.lander(state, ready);
+            return;
+        }
+        if let Some(state) = s.circuit_state() {
+            self.circuit(state, ready);
+            return;
+        }
         if let Some(state) = s.tower_state() {
             self.tower(state, ready);
             return;
@@ -652,6 +661,27 @@ impl Canvas<'_> {
         let top = y - local_h * 0.5 + 56.;
         let bottom = y + local_h * 0.5 - 48.;
         let back = |cv: &mut Self| cv.action(bottom, "Назад", Act::Back, CARD);
+        // Leave the live lamp or the landed ship visible before the result
+        // panel covers the playfield. A final double-tap cannot restart it.
+        if g.screen == Screen::Result
+            && g.elapsed < 0.75
+            && matches!(s.outcome, Outcome::Completed | Outcome::Qualified)
+            && matches!(s.arena, Arena::MoonLanding | Arena::PowerGrid)
+        {
+            let banner = rect(x, 64., 308., 62.);
+            self.panel(banner, DARK, 18.);
+            self.text(
+                banner,
+                if s.arena == Arena::PowerGrid {
+                    "Лампа горит!"
+                } else {
+                    "Мягкая посадка!"
+                },
+                26.,
+                GOLD,
+            );
+            return;
+        }
         if g.screen == Screen::Result
             && matches!(s.outcome, Outcome::Lost(_) | Outcome::Nobody)
             && !p.calm
@@ -1096,6 +1126,18 @@ impl Canvas<'_> {
                         "Шары  {}/{}   •   Ошибки  {}",
                         state.popped, state.total, state.missed
                     )
+                } else if lost && let Some(state) = s.lander_state() {
+                    format!(
+                        "Посадки  {}/{}   •   Повторы  {}",
+                        state.landed, state.total, state.missed
+                    )
+                } else if lost && let Some(state) = s.circuit_state() {
+                    format!(
+                        "Цепь  {}/{}   •   Ходы  {}",
+                        state.best,
+                        state.size * state.size,
+                        state.turns
+                    )
                 } else if lost && s.arena == Arena::SweepFinal {
                     format!(
                         "Продержался  {:.1} с",
@@ -1212,6 +1254,8 @@ impl Canvas<'_> {
                             "Для каждого мяча выбери сторону",
                             "Жди, пока блок встанет по центру",
                             "Ищи на шаре знак с образца",
+                            "Зажми экран, чтобы затормозить",
+                            "Начни от батареи и зажги все плитки",
                         ][s.arena as usize]
                     } else if s.outcome == Outcome::Champion && stage() >= 3 {
                         "Кубок добавлен в профиль"
@@ -1428,6 +1472,7 @@ mod tests {
     mod carnival;
     mod challenges;
     mod reaction;
+    mod space;
     mod sports;
     mod tournament;
     mod upgrade;

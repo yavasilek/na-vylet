@@ -82,11 +82,13 @@ pub enum ArenaId {
     GoalKeeper,
     TowerStack,
     BalloonPop,
+    MoonLanding,
+    PowerGrid,
 }
 
-pub const ARENAS: [ArenaId; 14] = ArenaId::ALL;
+pub const ARENAS: [ArenaId; 16] = ArenaId::ALL;
 impl ArenaId {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 16] = [
         Self::LavaRise,
         Self::MemoryBridge,
         Self::SweepFinal,
@@ -101,6 +103,8 @@ impl ArenaId {
         Self::GoalKeeper,
         Self::TowerStack,
         Self::BalloonPop,
+        Self::MoonLanding,
+        Self::PowerGrid,
     ];
     pub fn title(self) -> &'static str {
         [
@@ -118,6 +122,8 @@ impl ArenaId {
             "Вратарь",
             "Башня",
             "Воздушные шары",
+            "Лунная посадка",
+            "Энергоцепь",
         ][self as usize]
     }
     pub fn id(self) -> &'static str {
@@ -136,6 +142,8 @@ impl ArenaId {
             "goal_keeper",
             "tower_stack",
             "balloon_pop",
+            "moon_landing",
+            "power_grid",
         ][self as usize]
     }
     pub fn variants(self) -> [&'static str; 3] {
@@ -154,6 +162,8 @@ impl ArenaId {
             ["Пенальти", "С отскоком", "Кручёный мяч"],
             ["Этажи", "Встречный груз", "Качели"],
             ["На ветру", "Волна", "Хоровод"],
+            ["Луна", "Марс", "Комета"],
+            ["Змейка", "Спираль", "Петля"],
         ][self as usize]
     }
 }
@@ -167,7 +177,7 @@ pub struct Input {
     pub tap: bool,
     pub side: i8,
     pub preview: bool,
-    /// One-shot destination: floor tile in row-major order, balloon or star index, or 8 for the portal.
+    /// Floor or circuit tile (row-major), balloon, star, or 8 for the star portal.
     pub tile: Option<u8>,
 }
 /// Box in world coordinates. Disc is a vertical cylinder, yaw is a Y rotation
@@ -201,7 +211,11 @@ pub enum PartKind {
 }
 
 mod balloons;
+mod circuit;
+pub use circuit::CircuitState;
+mod lander;
 pub use balloons::BalloonState;
+pub use lander::LanderState;
 mod bridge;
 pub use bridge::{BridgePhase, BridgeState};
 mod floor;
@@ -223,6 +237,7 @@ pub use slalom::SlalomState;
 mod stars;
 mod toss;
 mod tower;
+mod wiring;
 pub use session::{CourseCue, Session};
 pub use signal::SignalState;
 pub use stars::StarState;
@@ -268,8 +283,21 @@ pub struct Runner {
     keeper: keeper::Motion,
     tower: tower::Motion,
     balloons: balloons::Motion,
+    lander: lander::Motion,
+    circuit: circuit::Motion,
 }
 impl Runner {
+    // Only the current course has nonzero progress. For a circuit the rival
+    // and ghost compare the longest powered chain so far.
+    fn points(&self) -> usize {
+        self.toss
+            .hits
+            .max(self.keeper.saves)
+            .max(self.tower.placed)
+            .max(self.balloons.popped)
+            .max(self.lander.landed)
+            .max(self.circuit.best)
+    }
     fn new(id: u8, ctx: Context) -> Self {
         Self {
             id,
