@@ -3,6 +3,9 @@ use super::*;
 const JUMP: u32 = 36;
 const APEX: u32 = 18;
 const RADIUS: f32 = 3.5;
+const BEAM_RADIUS: f32 = 0.15;
+const BEAM_AXIS_Y: f32 = 0.21;
+const CONTACT_RADIUS: f32 = AXIS_RADIUS + BEAM_RADIUS;
 const SPEED: f32 = 3.;
 const HIT_RADIUS: f32 = AXIS_RADIUS + 0.09;
 const BOOST_SPEED: f32 = 0.36;
@@ -82,6 +85,13 @@ pub(super) struct Sweep {
     forced: bool,
 }
 impl Sweep {
+    pub(super) fn step_radians(&self, tick: u32) -> f32 {
+        if tick <= self.resume {
+            0.
+        } else {
+            (self.speed * DT).to_radians()
+        }
+    }
     pub fn new(ctx: Context, runners: &mut [Runner]) -> Self {
         let gap = 360. / runners.len() as f32;
         for (i, r) in runners.iter_mut().enumerate() {
@@ -119,17 +129,69 @@ impl Sweep {
     }
     fn eta(&self, ctx: Context, r: &Runner) -> f32 {
         let distance = ((r.jump.angle - self.angle) * self.speed.signum()).rem_euclid(self.spacing);
-        self.resume.saturating_sub(ctx.tick) as f32 + distance / self.speed.abs() * HZ as f32
+        // The next pass takes less than eight seconds. Account for the one
+        // speed change that can occur between a warning and the crossing.
+        let start = ctx.tick.max(self.resume);
+        let change = (start / (8 * HZ) + 1) * (8 * HZ);
+        let before = (change - start - 1) as f32;
+        let speed = self.rotation(Context {
+            tick: start + 1,
+            ..ctx
+        }) * DT;
+        let first = (distance / speed).min(before);
+        let remaining = (distance - first * speed).max(0.);
+        (start - ctx.tick) as f32
+            + first
+            + remaining
+                / (self.rotation(Context {
+                    tick: change,
+                    ..ctx
+                }) * DT)
+    }
+    fn touches(ctx: Context, r: &Runner, dist: f32, span: f32) -> bool {
+        // The runner stands at 3.5 m on a 5 m arm. During this pass the
+        // nearest point lies on the shaft, away from both ends. The bottom
+        // hemisphere of the runner's capsule is centred one radius above
+        // the soles. Both distances must be evaluated at the SAME time.
+        let flight_ticks = r.jump.start.map(|t| ctx.tick.saturating_sub(t) as f32 - 1.);
+        let height_at = |u: f32| flight_ticks.map_or(0., |t| flight(t + u));
+        if height_at(0.).min(height_at(1.)) > BEAM_AXIS_Y + BEAM_RADIUS {
+            return false;
+        }
+        let separation2 = |u: f32| {
+            let lateral = RADIUS * (dist - span * u).to_radians().sin();
+            let vertical = height_at(u) + AXIS_RADIUS - BEAM_AXIS_Y;
+            lateral * lateral + vertical * vertical
+        };
+        let limit = CONTACT_RADIUS * CONTACT_RADIUS;
+        if separation2(0.) <= limit || separation2(1.) <= limit {
+            return true;
+        }
+        // In the narrow angular interval that can overlap, squared distance
+        // is convex for the game's speeds and jump arc near the ground.
+        // Find a possible between-frame graze even when both endpoints clear.
+        let (mut lo, mut hi) = (0., 1.);
+        for _ in 0..18 {
+            let third = (hi - lo) / 3.;
+            if separation2(lo + third) < separation2(hi - third) {
+                hi -= third;
+            } else {
+                lo += third;
+            }
+        }
+        separation2((lo + hi) * 0.5) <= limit
     }
     fn assess(&self, ctx: Context, r: &mut Runner, next: f32) {
-        let width = ((AXIS_RADIUS + 0.15) / RADIUS).asin().to_degrees();
+        let width = (CONTACT_RADIUS / RADIUS).asin().to_degrees();
         let span = (next - self.angle).abs();
         if span == 0. {
             return;
         }
-        let dist = ((r.jump.angle - self.angle) * self.speed.signum() + self.spacing * 0.5)
-            .rem_euclid(self.spacing)
-            - self.spacing * 0.5;
+        // Keep the same unwrapped target for both endpoints. Reducing the
+        // signed distance modulo 360 here can lose a crossing at exactly 0°.
+        let target =
+            r.jump.angle + ((self.angle - r.jump.angle) / self.spacing).round() * self.spacing;
+        let dist = (target - self.angle) * self.speed.signum();
         if dist < -width || dist > span + width {
             if r.jump.inside && !r.jump.absorbed {
                 r.recharge(ctx);
@@ -142,11 +204,7 @@ impl Sweep {
             r.jump.absorbed = false;
             return;
         }
-        // Check the whole swept interval including a crossing of zero degrees.
-        // The minimum of the concave flight arc lies at one of the endpoints.
-        if !r.jump.absorbed
-            && clearance(ctx, r, (dist - width) / span, (dist + width) / span) <= 0.36
-        {
+        if !r.jump.absorbed && Self::touches(ctx, r, dist, span) {
             if r.shield() {
                 r.jump.absorbed = true;
             } else {
@@ -154,7 +212,7 @@ impl Sweep {
                 return;
             }
         }
-        if dist > 0. && dist <= span {
+        if dist > 0. && (target - next) * self.speed.signum() <= 0. {
             r.jump.passages += 1;
             if self.series > 0 && r.jump.count < self.series {
                 let apex = r.jump.start.map_or(0., |t| (t + APEX) as f32);
@@ -210,7 +268,7 @@ impl Sweep {
             control(ctx, r, tap, eta);
             self.assess(ctx, r, next);
         }
-        self.angle = next;
+        self.angle = next.rem_euclid(360.);
         if training {
             if let Some(reason) = runners[0].lost {
                 return RoundOutcome::Lost(reason);
@@ -260,7 +318,7 @@ impl Sweep {
         RoundOutcome::Running
     }
     pub(super) fn jump_now(&self, ctx: Context, r: &Runner) -> bool {
-        !(self.reversed && ctx.tick <= self.resume) && self.eta(ctx, r) <= ctx.choose(25., 21.)
+        !(self.reversed && ctx.tick <= self.resume) && self.eta(ctx, r) <= ctx.choose(29., 23.)
     }
     pub fn hint(&self, ctx: Context, r: &Runner) -> String {
         if ctx.tick == 0 {
@@ -309,7 +367,11 @@ impl Sweep {
         for i in 0..(360. / self.spacing) as usize {
             let a = (self.angle + i as f32 * self.spacing).to_radians();
             let (s, c) = a.sin_cos();
-            let mut beam = Part::new(PartKind::Beam, [c * 2.5, 0.21, s * 2.5], [5., 0.30, 0.30]);
+            let mut beam = Part::new(
+                PartKind::Beam,
+                [c * 2.5, BEAM_AXIS_Y, s * 2.5],
+                [5., 2. * BEAM_RADIUS, 2. * BEAM_RADIUS],
+            );
             beam.yaw = -a;
             out.push(beam);
             let lead = a + 0.16 * self.speed.signum();
@@ -570,6 +632,69 @@ mod tests {
             control(ctx, &mut r, t == 90, 31.);
         }
         assert_eq!(r.jump.start, Some(97));
+    }
+    #[test]
+    fn rounded_beam_clears_the_edges_of_a_jump_but_still_hits_low_feet() {
+        // Old box test failed these take-offs and landings. At 8 ticks
+        // from take-off the closest true clearance is about 4.7 cm.
+        for sign in [-1., 1.] {
+            for (variant, angle) in [(0, 0.), (2, 180.)] {
+                for (elapsed, safe) in [(8, true), (28, true), (6, false), (30, false)] {
+                    let mut ctx = context(false, variant);
+                    let mut r = Runner::new(PLAYER, ctx);
+                    let mut beam = Sweep::new(ctx, std::slice::from_mut(&mut r));
+                    beam.speed = sign * 70.;
+                    let step = beam.speed * DT;
+                    r.jump.angle = 0.;
+                    r.jump.start = Some(100);
+                    beam.angle = (angle - 10. * step).rem_euclid(360.);
+                    for offset in -9..=9 {
+                        ctx.tick = (100 + elapsed + offset) as u32;
+                        beam.assess(ctx, &mut r, beam.angle + step);
+                        beam.angle = (beam.angle + step).rem_euclid(360.);
+                        if !r.alive {
+                            break;
+                        }
+                    }
+                    assert_eq!(
+                        r.alive, safe,
+                        "{elapsed} ticks, direction {sign}, variant {variant}"
+                    );
+                    if safe {
+                        assert_eq!(r.jump.passages, 1);
+                    }
+                }
+            }
+        }
+    }
+    #[test]
+    fn real_contact_between_clear_endpoints_is_not_missed() {
+        let mut ctx = context(false, 0);
+        let mut r = Runner::new(PLAYER, ctx);
+        ctx.tick = 104;
+        r.jump.start = Some(100);
+        let dist = 4.76_f32;
+        let span = 95. * DT;
+        for (t, angle) in [(3, dist), (4, dist - span)] {
+            assert!(
+                (RADIUS * angle.to_radians().sin()).hypot(height(t) + AXIS_RADIUS - BEAM_AXIS_Y)
+                    > CONTACT_RADIUS
+            );
+        }
+        assert!(Sweep::touches(ctx, &r, dist, span));
+    }
+    #[test]
+    fn forecast_accounts_for_speed_increase_and_freeze() {
+        let mut ctx = context(true, 0);
+        let mut r = Runner::new(PLAYER, ctx);
+        let mut beam = Sweep::new(ctx, std::slice::from_mut(&mut r));
+        assert_eq!(beam.step_radians(120), 0.);
+        ctx.tick = 469;
+        beam.angle = r.jump.angle - (10. * 70. + 15. * 82.) * DT;
+        assert!((beam.eta(ctx, &r) - 25.).abs() < 0.001);
+        beam.resume = 480;
+        beam.angle = r.jump.angle - 14. * 82. * DT;
+        assert!((beam.eta(ctx, &r) - 25.).abs() < 0.001);
     }
     #[test]
     fn angular_wrap_and_one_charge_for_exactly_one_pass() {

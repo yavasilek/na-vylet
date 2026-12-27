@@ -169,6 +169,7 @@ pub enum PartKind {
 }
 
 mod bridge;
+pub use bridge::{BridgePhase, BridgeState};
 mod floor;
 mod ghost;
 pub use ghost::Ghost;

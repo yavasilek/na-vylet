@@ -78,8 +78,26 @@ fn record(
     let n = (i - 225) / 20;
     let frame = (i - 225) % 20;
     let modes = [
-        "menu", "lava", "bridge", "final", "result", "settings", "closet", "parents", "ready",
-        "pause", "slots", "select", "defeat", "scroll",
+        "menu",
+        "lava",
+        "bridge",
+        "final",
+        "result",
+        "settings",
+        "closet",
+        "parents",
+        "ready",
+        "pause",
+        "slots",
+        "select",
+        "defeat",
+        "scroll",
+        "bridge-show",
+        "bridge-choose",
+        "maze",
+        "bridge-ready",
+        "palette",
+        "final-jump",
     ];
     let end = if run.thumbs { 8 } else { modes.len() as u32 };
     if n >= end {
@@ -244,6 +262,39 @@ fn record(
             13 => {
                 g.go(Screen::Home);
                 g.scroll = 410.;
+            }
+            14 | 15 => {
+                g.session = Session::training(Arena::MemoryBridge, Level::Pro, 32, 0);
+                g.ready();
+                if n == 15 {
+                    for _ in 0..85 {
+                        g.session.step(Input::default());
+                    }
+                }
+                g.start();
+            }
+            16 => {
+                g.session = Session::training(Arena::ChaseMaze, Level::Rookie, 19, 0);
+                g.ready();
+                g.start();
+            }
+            17 => {
+                g.session = Session::training(Arena::MemoryBridge, Level::Rookie, 12, 0);
+                g.ready();
+            }
+            18 => {
+                g.go(Screen::Closet);
+                g.store.edit().look.color_index = 4;
+            }
+            19 => {
+                g.store.edit().look.color_index = 0;
+                g.session = Session::training(Arena::SweepFinal, Level::Pro, 5, 0);
+                g.ready();
+                g.start();
+                for _ in 0..215 {
+                    g.session.step(Input::default());
+                }
+                g.input.next.tap = true;
             }
             _ => {}
         }

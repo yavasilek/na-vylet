@@ -380,7 +380,7 @@ impl Session {
                 r.lose(self.tick, LossReason::Places);
             } else if self.timer
                 && self.limit != 0
-                && self.tick.saturating_add(r.bridge.penalty) >= self.limit
+                && self.tick.saturating_add(r.bridge.timer_penalty()) >= self.limit
             {
                 r.lose(self.tick, LossReason::Timeout);
             }
@@ -414,7 +414,7 @@ impl Session {
             _ if self.timer => Some(
                 self.limit
                     .saturating_sub(self.tick)
-                    .saturating_sub(self.runners[0].bridge.penalty)
+                    .saturating_sub(self.runners[0].bridge.timer_penalty())
                     .div_ceil(HZ),
             ),
             _ => None,
@@ -445,9 +445,23 @@ impl Session {
         }
     }
     pub fn can_preview(&self) -> bool {
-        self.outcome == RoundOutcome::Running
-            && matches!(&self.course,Course::Bridge(bridge)
-            if bridge.can_preview(self.ctx(),&self.runners[0],self.timer.then_some(self.limit)))
+        self.bridge_state().is_some_and(|state| state.can_preview)
+    }
+    pub fn bridge_state(&self) -> Option<BridgeState> {
+        let Course::Bridge(bridge) = &self.course else {
+            return None;
+        };
+        Some(bridge.state(
+            self.ctx(),
+            &self.runners[0],
+            self.timer.then_some(self.limit),
+        ))
+    }
+    pub fn sweep_step_radians(&self) -> f32 {
+        match &self.course {
+            Course::Sweep(t) => t.step_radians(self.tick),
+            _ => 0.,
+        }
     }
     pub fn course_cue(&self) -> Option<CourseCue> {
         let ctx = self.ctx();

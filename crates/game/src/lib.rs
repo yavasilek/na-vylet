@@ -86,6 +86,7 @@ enum Act {
     Sound(SoundMode),
     Toggle(u8),
     Gear(u8),
+    Color(u8),
     Parents,
     Update(Action),
     Page(i8),
@@ -307,6 +308,12 @@ impl Game {
             Act::Level(d) => {
                 self.store.edit().level = d;
                 self.store.save();
+            }
+            Act::Color(i) => {
+                if (i as usize) < progress::Look::COLORS.len() {
+                    self.store.edit().look.color_index = i;
+                    self.store.save();
+                }
             }
             Act::Gear(i) => {
                 let open = self.store.slot().unlocked();
@@ -549,6 +556,12 @@ pub fn run(
             primary_window: Some(Window {
                 title: "На вылет".into(),
                 resolution: size,
+                // Automated captures must not take keyboard focus from the
+                // desktop user. Actual focus changes still pause the game.
+                #[cfg(all(debug_assertions, not(target_os = "android")))]
+                focused: std::env::var_os("NAVYLET_CAPTURE").is_none(),
+                #[cfg(all(debug_assertions, not(target_os = "android")))]
+                visible: std::env::var_os("NAVYLET_CAPTURE").is_none(),
                 present_mode: bevy::window::PresentMode::AutoVsync,
                 ..default()
             }),

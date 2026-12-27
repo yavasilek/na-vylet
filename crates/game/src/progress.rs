@@ -11,10 +11,30 @@ use tempfile::NamedTempFile;
 #[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Look {
+    pub color_index: u8,
     pub stripe: bool,
     pub suit: bool,
     pub trail: bool,
     pub visor: bool,
+}
+impl Look {
+    // Stable order: saved profiles store an index, not an arbitrary material.
+    pub const COLORS: [(u32, &'static str); 7] = [
+        (0xffde04, "Жёлтый"),
+        (0xff7612, "Оранжевый"),
+        (0xff2445, "Красный"),
+        (0xff42c0, "Розовый"),
+        (0xa155ff, "Фиолетовый"),
+        (0x209aff, "Синий"),
+        (0x1be87e, "Зелёный"),
+    ];
+    pub fn selected(&self) -> usize {
+        let i = self.color_index as usize;
+        if i < Self::COLORS.len() { i } else { 0 }
+    }
+    pub fn player_color(&self) -> u32 {
+        Self::COLORS[self.selected()].0
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +110,7 @@ impl Slot {
     }
     pub fn unlocked(&self) -> Look {
         Look {
+            color_index: self.look.color_index,
             stripe: self.won(ArenaId::LavaRise),
             suit: self.medals() >= 3,
             trail: self.cups > 0,

@@ -27,12 +27,14 @@ impl Area {
     fn fit(window: &Window, insets: [u32; 4]) -> Self {
         let [l, t, r, b] = insets.map(|x| x as f32 / window.scale_factor());
         let size = Vec2::new(window.width() - l - r, window.height() - t - b).max(Vec2::ONE);
+        // Losing the surface can temporarily leave only a single pixel.
+        // Keep the logical canvas large enough for the pause panel even then.
         let scale = if size.x > size.y * 1.15 {
             (size.x / 790.).min(size.y / 416.)
         } else {
             (size.x / 410.).min(size.y / 744.)
         }
-        .clamp(0.28, 2.);
+        .min(2.);
         let split = if l.max(r) > window.width() / 3. || t.max(b) > window.height() / 3. {
             let start = UVec2::new(insets[0], insets[1]);
             let pixels = UVec2::new(window.physical_width(), window.physical_height());
@@ -113,6 +115,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 since: g.clock,
             };
             if let Some(a) = zone {
+                if a == Act::Preview && g.input.next.tap {
+                    return;
+                }
                 if matches!(a, Act::Jump | Act::Preview) {
                     g.start();
                     g.act(a);
@@ -137,6 +142,10 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     return;
                 }
                 g.start();
+                if arena == Arena::MemoryBridge {
+                    bridge_input(g, if local.x < g.area.size.x * 0.5 { -1 } else { 1 });
+                    return;
+                }
                 if stick {
                     g.input.stick = Some(t);
                     g.input.next.held = true;
@@ -178,6 +187,18 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
             g.input = default();
             g.pause();
         }
+    }
+}
+fn bridge_input(g: &mut Game, side: i8) {
+    // A second contact in the same frame cannot replace a committed choice.
+    // Consume the start gesture on Pro without choosing a lane during preview.
+    if side != 0
+        && !g.input.next.tap
+        && !g.input.next.preview
+        && g.session.bridge_state().is_some_and(|state| state.can_tap)
+    {
+        g.input.next.tap = true;
+        g.input.next.side = side;
     }
 }
 pub(super) fn parents_held(g: &Game) -> bool {
@@ -318,7 +339,9 @@ pub fn step(
         };
         if keys.any_just_pressed([Space, KeyW, ArrowUp, ArrowDown, KeyS]) || side != 0 {
             g.start();
-            if keys.just_pressed(Space) || side != 0 {
+            if g.session.arena == Arena::MemoryBridge {
+                bridge_input(g, side);
+            } else if keys.just_pressed(Space) || side != 0 {
                 g.input.next.tap = true;
                 g.input.next.side = side;
             }
@@ -342,6 +365,20 @@ pub(super) fn advance(g: &mut Game, dt: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn minimizing_or_losing_surface_keeps_a_valid_canvas() {
+        for (w, h) in [(1, 1), (96, 48), (940, 484), (432, 960)] {
+            let win = Window {
+                resolution: WindowResolution::new(w, h),
+                ..default()
+            };
+            let a = Area::fit(&win, [0; 4]);
+            assert!(a.scale > 0. && a.size.is_finite());
+            assert!(a.size.x >= 409.9 && a.size.y >= 415.9);
+            let hidden = Area::fit(&win, [w, h, 0, 0]);
+            assert!(hidden.size.x >= 409.9 && hidden.size.y >= 743.9);
+        }
+    }
     #[test]
     fn radial_dead_zone_and_single_consumption() {
         assert_eq!(dead(Vec2::new(0.08, 0.08)), Vec2::ZERO);

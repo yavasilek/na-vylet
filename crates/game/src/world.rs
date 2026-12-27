@@ -7,6 +7,7 @@ use std::{
     f32::consts::{FRAC_PI_2, PI},
 };
 
+mod maze;
 mod motion;
 
 const INK: u32 = 0x231640;
@@ -47,6 +48,7 @@ pub struct Field {
     visible: usize,
     items: Vec<Item>,
     parts: Vec<Part>,
+    maze_walls: Vec<Part>,
     motion: Vec<Motion>,
     track: Option<(u8, bool)>,
     eco: bool,
@@ -98,8 +100,8 @@ impl Brush<'_> {
             number,
             accent,
             motion,
+            sweep,
             win,
-            menu,
             mark,
         } = pose;
         let Motion {
@@ -170,11 +172,17 @@ impl Brush<'_> {
                     -0.31 + 0.113 * pace + 0.133 * jump - 0.086 * swing + 0.062 * landing,
                     -0.092 - 0.202 * swing - 0.135 * jump - 0.151 * landing,
                 );
-            let mut foot = v(
-                side * 0.15,
-                0.107 + lift * 0.265 + jump * (0.14 + side * 0.074),
-                0.04 - 0.376 * swing + lift * 0.21,
-            );
+            // In the circle the physics origin is the sole. The knees flex
+            // during flight, but the shoes never get a second visual jump.
+            let mut foot = if sweep {
+                v(side * 0.15, 0.09, 0.046)
+            } else {
+                v(
+                    side * 0.15,
+                    0.107 + lift * 0.265 + jump * (0.14 + side * 0.074),
+                    0.04 - 0.376 * swing + lift * 0.21,
+                )
+            };
             // Offset each shoe independently on ramps. Raised feet follow
             // the same arc relative to the surface as they do on flat ground.
             foot.y += motion.grade.dot(Vec2::new(foot.x, foot.z));
@@ -190,8 +198,16 @@ impl Brush<'_> {
             self.shape(
                 Orb,
                 foot + v(0., 0., -0.046),
-                Quat::from_rotation_x(0.09 - lift * 0.73 - motion.grade.y.atan()),
-                v(0.20, 0.18, 0.359),
+                if sweep {
+                    ID
+                } else {
+                    Quat::from_rotation_x(0.09 - lift * 0.73 - motion.grade.y.atan())
+                },
+                if sweep {
+                    v(0.26, 0.18, 0.32)
+                } else {
+                    v(0.20, 0.18, 0.359)
+                },
                 WHITE,
             );
             self.ball(foot + v(0., 0.061, 0.), v(0.189, 0.147, 0.185), WHITE);
@@ -239,12 +255,15 @@ impl Brush<'_> {
                 }
             }
         }
+        if hero {
+            self.cube(top + v(0., -0.086, 0.186), v(0.315, 0.247, 0.022), INK);
+        }
         self.shape(
             Number(number),
             top + v(0., -0.086, 0.203),
             ID,
             Vec3::ONE,
-            WHITE,
+            if hero { 0 } else { WHITE },
         );
         if hero {
             for (a, b) in [
@@ -260,14 +279,9 @@ impl Brush<'_> {
                 );
             }
         }
-        if mark {
-            self.shape(
-                Marker,
-                h + v(0., 0.60, 0.),
-                Quat::from_rotation_x(-0.42),
-                Vec3::splat(if menu { 0.8 } else { 1. }),
-                WHITE,
-            );
+        if let Some(camera) = mark {
+            let facing = self.q.inverse() * camera;
+            self.shape(Marker, h + facing * v(0., 0.59, 0.12), facing, Vec3::ONE, 0);
         }
         if hero && look.trail && pace > 0.05 {
             for k in [-1., 1.] {
@@ -280,7 +294,7 @@ impl Brush<'_> {
             }
         }
     }
-    fn part(&mut self, a: Part, focus: Vec3) {
+    fn part(&mut self, a: Part, focus: Vec3, bridge: bool) {
         use PartKind::*;
         let v = Vec3::new;
         let p = Vec3::from(a.center);
@@ -342,20 +356,24 @@ impl Brush<'_> {
             }
             Beam | Rope => {
                 let q = Quat::from_rotation_z(FRAC_PI_2);
-                self.shape(Drum, zero, q, v(s.y, s.x, s.z), 0xfc1c51);
-                for j in 0..5 {
+                // Adjacent coloured spans share flush ends, never the outer skin.
+                let mut start = -s.x * 0.5;
+                for j in 0..11 {
+                    let length = s.x * if j % 2 == 0 { 0.125 } else { 0.05 };
                     self.shape(
                         Drum,
-                        v((j as f32 - 2.) * s.x * 0.18, 0., 0.),
+                        v(start + length * 0.5, 0., 0.),
                         q,
-                        v(s.y + 0.012, s.x * 0.043, s.z + 0.012),
-                        WHITE,
+                        v(s.y, length, s.z),
+                        if j % 2 == 0 { 0xfc1c51 } else { WHITE },
                     );
+                    start += length;
                 }
-                self.ball(Vec3::X * (s.x * 0.5), Vec3::splat(s.z), HOT);
             }
             Safe | Crack | Glass => {
+                let direction = bridge && a.kind == Safe && p.z < focus.z - 0.55;
                 let tint = match a.kind {
+                    Safe if direction => MINT,
                     Safe => 0x10e7db,
                     Crack => 0xff3654,
                     _ => 0x6785e4,
@@ -364,9 +382,33 @@ impl Brush<'_> {
                 self.cube(
                     v(0., s.y * 0.5, 0.),
                     v(s.x - 0.152, 0.012, s.z - 0.152),
-                    if a.kind == Safe { 0x18afda } else { 0x465cbb },
+                    if direction {
+                        0x006f88
+                    } else if a.kind == Safe {
+                        0x18afda
+                    } else {
+                        0x465cbb
+                    },
                 );
-                if a.kind == Safe {
+                if direction {
+                    // Only a revealed tile carries an arrow. The two arms
+                    // point outward so repeated choices on one side read clearly.
+                    let side = p.x.signum();
+                    for k in [-1., 1.] {
+                        self.shape(
+                            Box,
+                            v(0.245 * side, s.y * 0.5 + 0.025, 0.23 * k),
+                            Quat::from_rotation_y(side * k * 0.78),
+                            v(0.81, 0.03, 0.22),
+                            WHITE,
+                        );
+                    }
+                    self.cube(
+                        v(-0.086 * side, s.y * 0.5 + 0.022, 0.),
+                        v(1.1, 0.028, 0.225),
+                        WHITE,
+                    );
+                } else if a.kind == Safe && !bridge {
                     for k in [-1., 1.] {
                         self.shape(
                             Box,
@@ -408,15 +450,7 @@ impl Brush<'_> {
                     }
                 }
             }
-            MazeWall => {
-                if p.z > focus.z && p.z < focus.z + 1.3 && (p.x - focus.x).abs() < s.x * 0.5 + 0.32
-                {
-                    self.cube(v(0., -s.y * 0.42, 0.), v(s.x, s.y * 0.16, s.z), 0xaf84f2);
-                } else {
-                    self.cube(zero, s, 0x54248c);
-                    self.cube(Vec3::Y * s.y * 0.5, v(s.x, 0.07, s.z), 0xce8ffc);
-                }
-            }
+            MazeWall => {} // Drawn as non-overlapping spans and corner posts in maze::draw.
             Edge | Guide | Red | Green | Warning | Wave => {
                 let col = match a.kind {
                     Red | Wave => 0xff2355,
@@ -433,9 +467,9 @@ struct Pose {
     number: u8,
     accent: u32,
     motion: Motion,
+    sweep: bool,
     win: f32,
-    menu: bool,
-    mark: bool,
+    mark: Option<Quat>,
 }
 
 pub fn setup(
@@ -487,6 +521,7 @@ pub fn setup(
         visible: 0,
         items: vec![],
         parts: vec![],
+        maze_walls: vec![],
         motion: vec![],
         track: None,
         eco: false,
@@ -520,19 +555,29 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
     let s = &g.session;
     let span = (0.65 / aspect).max(1.);
     if g.showcase() {
-        let dist = if g.screen == Screen::Closet {
-            3.75
+        let closet = g.screen == Screen::Closet;
+        let dist = if closet { 4.34 } else { 5.05 };
+        let target = if aspect > 1.1 {
+            0.89
+        } else if closet {
+            0.68
         } else {
-            5.05
+            0.48
         };
-        return Transform::from_xyz(0., 1.36, dist)
-            .looking_at(v(0., if aspect > 1.1 { 0.89 } else { 0.48 }, 0.), Vec3::Y);
+        return Transform::from_xyz(0., 1.36, dist).looking_at(v(0., target, 0.), Vec3::Y);
     }
     let (eye, target) = match s.arena {
         ArenaId::SweepFinal => (v(0., 10.2, 6.8) * span * 1.19, v(0., 0., 0.)),
         ArenaId::SymbolFloor => (v(0., 9.6, 4.1) * span * 1.08, v(0., 0., 0.)),
         ArenaId::ChaseMaze => (pos + v(0., 10.8, 4.8) * span, pos + v(0., 0., -1.2)),
-        ArenaId::MemoryBridge => (v(0., 6.5, pos.z + 4.5), v(0., 0., pos.z - 2.1)),
+        ArenaId::MemoryBridge => {
+            // Keep both upcoming rows between the top and bottom controls.
+            let zoom = (0.48 / aspect).max(1.);
+            (
+                v(0., 8.4 * zoom, pos.z + 2.3 * zoom),
+                v(0., 0., pos.z - 2.25),
+            )
+        }
         _ => {
             let r = &s.runners[0];
             let along = if s.arena == ArenaId::LavaRise {
@@ -555,6 +600,21 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
         }
     };
     Transform::from_translation(eye).looking_at(target, Vec3::Y)
+}
+
+// Parts describe the latest completed tick. Rewind the rotating geometry by
+// the same fraction as Game::position, including through zero and reversals.
+fn sweep_part(mut part: Part, rewind: f32) -> Part {
+    if matches!(
+        part.kind,
+        PartKind::Beam | PartKind::Guide | PartKind::Warning
+    ) {
+        part.center = (Quat::from_rotation_y(rewind) * Vec3::from(part.center)).to_array();
+        if part.kind == PartKind::Beam {
+            part.yaw += rewind;
+        }
+    }
+    part
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -605,6 +665,9 @@ pub fn draw(
     let pos = g.position(0);
     if !menu {
         s.write_parts(&mut f.parts);
+        if s.arena == ArenaId::ChaseMaze && (f.scene != g.scene || f.maze_walls.is_empty()) {
+            f.maze_walls = maze::layout(&f.parts);
+        }
     }
     let want = camera(&g, pos, aspect, &f.parts);
     let snap = f.scene != g.scene || f.view.translation.distance(want.translation) > 4.;
@@ -669,11 +732,11 @@ pub fn draw(
         b.suit(
             Pose {
                 number: 17,
-                accent: YELLOW,
+                accent: slot.look.player_color(),
                 motion,
+                sweep: false,
                 win: 0.,
-                menu: true,
-                mark: false,
+                mark: None,
             },
             &slot.look,
         );
@@ -690,8 +753,34 @@ pub fn draw(
             }
             b.shape(Track, Vec3::ZERO, ID, Vec3::ONE, 0);
         }
-        for part in &f.parts {
-            b.part(*part, pos);
+        let bridge = s.arena == ArenaId::MemoryBridge;
+        let sweep = s.arena == ArenaId::SweepFinal;
+        let maze = s.arena == ArenaId::ChaseMaze;
+        if maze {
+            maze::draw(&mut b, &f.maze_walls, &f.parts, pos, f.view.translation);
+        }
+        let waiting = g.screen == Screen::Ready
+            || (matches!(g.screen, Screen::Pause | Screen::Abandon) && g.resume == Screen::Ready);
+        let hide_preview = bridge
+            && waiting
+            && s.bridge_state()
+                .is_some_and(|state| state.phase == rules::BridgePhase::Preview);
+        let rewind = if sweep && g.screen == Screen::Run && !g.prior.is_empty() {
+            s.sweep_step_radians() * (1. - (g.accumulator * 60.).clamp(0., 1.) as f32)
+        } else {
+            0.
+        };
+        for mut part in f.parts.iter().copied() {
+            if maze && matches!(part.kind, PartKind::MazeWall | PartKind::Guide) {
+                continue;
+            }
+            if rewind != 0. {
+                part = sweep_part(part, rewind);
+            }
+            if hide_preview && part.kind == PartKind::Safe {
+                part.kind = PartKind::Glass;
+            }
+            b.part(part, pos, bridge);
         }
         if s.arena == ArenaId::LavaRise && s.runners[0].ground - s.lava_y() < 0.6 {
             for side in [-1., 1.] {
@@ -711,18 +800,14 @@ pub fn draw(
             let q = Quat::from_rotation_y(-sun * 1.3);
             b.at(Vec3::ZERO, q);
             for n in 1..10 {
-                b.cube(
-                    v(n as f32 * 0.5, 0.082, 0.),
-                    v(0.32, 0.025, 0.085),
-                    0xeca6ff,
-                );
+                b.cube(v(n as f32 * 0.5, 0.21, 0.), v(0.29, 0.075, 0.17), 0x80faff);
             }
         }
         if let Some(ghost) = &g.ghost
             && let Some(at) = ghost.pose(s.tick as f32 + g.accumulator as f32 * 60.)
         {
             let p = Vec3::from(at);
-            if p.distance_squared(pos) > 0.45 {
+            if p.distance_squared(pos) > 0.45 && (!bridge || p.z > pos.z + 0.8) {
                 b.at(p, ID);
                 b.shape(Orb, v(0., 1.39, 0.), ID, Vec3::splat(0.46), 0x80faff);
                 b.limb(v(0., 0.6, 0.), v(0., 1.06, 0.), 0.32, 0x80faff);
@@ -745,6 +830,18 @@ pub fn draw(
         for (i, r) in s.runners.iter().enumerate() {
             let mut p = g.position(i);
             if i != 0 && (!r.alive || r.finished) {
+                continue;
+            }
+            // Keep the decision rows clear. Compact rival markers retain
+            // longitudinal progress without disclosing a memorised lane.
+            if bridge && i != 0 {
+                if (p.z - pos.z).abs() < 7. {
+                    let lane = if i % 2 == 0 { -1. } else { 1. };
+                    let track = ((i - 1) / 2) as f32;
+                    b.at(v(lane * (2.165 + track * 0.185), 0.06, p.z), ID);
+                    b.ball(Vec3::ZERO, Vec3::splat(0.19), INK);
+                    b.ball(Vec3::Y * 0.06, Vec3::splat(0.143), HEROES[(i - 1) % 11]);
+                }
                 continue;
             }
             let clearance = (p.y - r.ground).max(0.);
@@ -773,13 +870,19 @@ pub fn draw(
                 p.x = p.x * (1. - ready) + offset * ready;
                 p.z -= (0.96 + row as f32 * 1.06) * ready;
             }
-            if i != 0 && (p.x - pos.x).abs() < 0.55 && p.z >= pos.z - 0.35 && p.z - pos.z < 5. {
+            if !maze
+                && i != 0
+                && (p.x - pos.x).abs() < 0.55
+                && p.z >= pos.z - 0.35
+                && p.z - pos.z < 5.
+            {
                 continue;
             }
-            if i != 0 && p.z > f.view.translation.z + 1.5 {
+            if !maze && i != 0 && p.z > f.view.translation.z + 1.5 {
                 continue;
             }
-            if i != 0
+            if !maze
+                && i != 0
                 && p.z > pos.z
                 && (p.x - pos.x).abs() < 0.8
                 && p.z < pos.z + 4.6
@@ -787,13 +890,18 @@ pub fn draw(
             {
                 continue;
             }
+            let runner_start = b.items.len();
             let angle = if s.arena == ArenaId::SweepFinal {
                 p.x.atan2(p.z)
             } else {
                 motion.yaw
             };
             let age = if r.alive { 0. } else { g.elapsed.min(0.6) };
-            let accent = if i == 0 { YELLOW } else { HEROES[(i - 1) % 11] };
+            let accent = if i == 0 {
+                slot.look.player_color()
+            } else {
+                HEROES[(i - 1) % 11]
+            };
             if r.alive {
                 // Match the ramp tangent at the rendered (interpolated) feet.
                 let (floor, tilt) = if s.arena == ArenaId::LavaRise {
@@ -841,13 +949,13 @@ pub fn draw(
                     number: r.id,
                     accent,
                     motion,
+                    sweep,
                     win: if r.finished || (s.outcome == RoundOutcome::Champion && i == 0) {
                         1.
                     } else {
                         0.
                     },
-                    menu: false,
-                    mark: i == 0,
+                    mark: (i == 0).then_some(f.view.rotation),
                 },
                 &slot.look,
             );
@@ -855,6 +963,19 @@ pub fn draw(
                 b.ball(v(0., 2.45, 0.), v(0.7, 0.26, 0.51), YELLOW);
                 for dx in [-0.45, 0.45] {
                     b.ball(v(dx, 2.59, 0.), v(0.52, 0.06, 0.52), MINT);
+                }
+            }
+            if maze && i != 0 {
+                // Keep the hero and the first rival in a group readable.
+                // Scale about the feet instead of dropping a whole rig at a threshold.
+                let gap = (0..i)
+                    .filter(|&j| s.runners[j].active())
+                    .map(|j| g.position(j).distance(p))
+                    .fold(f32::INFINITY, f32::min);
+                let scale = maze::rival_scale(gap);
+                for item in &mut b.items[runner_start..] {
+                    item.tr.translation = p + (item.tr.translation - p) * scale;
+                    item.tr.scale *= scale;
                 }
             }
         }
@@ -931,4 +1052,84 @@ pub fn draw(
         cmd.entity(item.0).insert(Visibility::Hidden);
     }
     f.visible = f.items.len();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn interpolated_beam_stays_attached_to_pivot_in_both_directions() {
+        for step in [0.04, -0.04] {
+            let current = Part {
+                kind: PartKind::Beam,
+                center: [2.5, 0.21, 0.],
+                size: [5., 0.3, 0.3],
+                yaw: 0.,
+            };
+            let sample = sweep_part(current, step * 0.5);
+            let pivot =
+                Vec3::from(sample.center) - Quat::from_rotation_y(sample.yaw) * Vec3::X * 2.5;
+            assert!(pivot.distance(Vec3::Y * 0.21) < 1e-5);
+            assert!(sample.center[2] * step < 0.);
+        }
+    }
+
+    #[test]
+    fn decorated_beam_fills_the_collision_cylinder() {
+        let mut items = Vec::new();
+        let beam = Part {
+            kind: PartKind::Beam,
+            center: [2.5, 0.21, 0.],
+            size: [5., 0.3, 0.3],
+            yaw: 0.,
+        };
+        Brush {
+            items: &mut items,
+            base: Vec3::ZERO,
+            q: ID,
+        }
+        .part(beam, Vec3::ZERO, false);
+        let mut end = 0.;
+        for item in items {
+            assert!(item.mesh == Drum && item.tint != 0);
+            assert_eq!(item.tr.scale.x, 0.3);
+            assert_eq!(item.tr.scale.z, 0.3);
+            assert!((item.tr.translation.x - item.tr.scale.y * 0.5 - end).abs() < 1e-5);
+            end += item.tr.scale.y;
+        }
+        assert!((end - 5.).abs() < 1e-5);
+    }
+
+    #[test]
+    fn circle_jump_keeps_both_soles_at_physics_height() {
+        let mut items = Vec::new();
+        let mut motion = Motion::default();
+        motion.advance(0.1, Vec3::ZERO, 0.81);
+        Brush {
+            items: &mut items,
+            base: Vec3::Y * 0.81,
+            q: ID,
+        }
+        .suit(
+            Pose {
+                number: 17,
+                accent: YELLOW,
+                motion,
+                sweep: true,
+                win: 0.,
+                mark: Some(ID),
+            },
+            &Look::default(),
+        );
+        let shoes = items
+            .iter()
+            .filter(|item| item.tr.scale == Vec3::new(0.26, 0.18, 0.32));
+        assert_eq!(shoes.clone().count(), 2);
+        for item in shoes {
+            let t = item.tr;
+            assert!((t.translation.y - t.scale.y * 0.5 - 0.81).abs() < 1e-5);
+            assert!((t.translation.x.abs() + t.scale.x * 0.5 - 0.28).abs() < 1e-5);
+        }
+    }
 }

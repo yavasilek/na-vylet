@@ -1,4 +1,5 @@
 use super::*;
+mod bridge;
 use bevy::ui::widget::ImageNode;
 const NAVY: u32 = 0x161136;
 const DARK: u32 = 0x0b0d29;
@@ -459,6 +460,10 @@ impl Canvas<'_> {
             self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
         }
         let minimal = g.area.size.y < 550.;
+        if let Some(state) = s.bridge_state() {
+            self.bridge(state, ready, minimal);
+            return;
+        }
         if ready {
             let goal = if training {
                 s.arena.title()
@@ -478,7 +483,6 @@ impl Canvas<'_> {
             hint = "Коснись нижней части".into();
         }
         let reaction = matches!(s.arena, Arena::RopeRun | Arena::SweepFinal);
-        let bridge = s.arena == Arena::MemoryBridge;
         let show = ready
             || g.elapsed < 2.8
             || s.arena != Arena::LavaRise
@@ -497,16 +501,8 @@ impl Canvas<'_> {
             || hint.contains("близко")
             || hint.contains("Прыгай");
         if show {
-            let width = if bridge || reaction || minimal {
-                235.
-            } else {
-                285.
-            };
-            let hy = if (bridge || reaction) && !minimal {
-                h - 134.
-            } else {
-                py
-            };
+            let width = if reaction || minimal { 235. } else { 285. };
+            let hy = if reaction && !minimal { h - 134. } else { py };
             let hx = if minimal {
                 if left { w - 210. } else { 210. }
             } else if g.input.stick.is_some() {
@@ -533,20 +529,12 @@ impl Canvas<'_> {
         }
         if reaction || s.arena == Arena::Pentasprint {
             let x = if left { 64. } else { w - 64. };
-            self.button(rect(x, h - 62., 99., 80.), "Прыжок", Act::Jump, GOLD);
-        }
-        if bridge && !minimal {
-            self.panel(rect(x - 90., h - 59., 158., 60.), DARK, 19.);
-            self.panel(rect(x + 90., h - 59., 158., 60.), DARK, 19.);
-            self.text(rect(x - 90., h - 59., 150., 60.), "Лево", 21., MINT);
-            self.text(rect(x + 90., h - 59., 150., 60.), "Право", 21., MINT);
-        }
-        if bridge && s.can_preview() && !ready {
+            let now = s.course_cue() == Some(rules::CourseCue::Jump);
             self.button(
-                rect(100., 113., 174., 56.),
-                "Показать  -2 с",
-                Act::Preview,
-                NAVY,
+                rect(x, h - 62., 99., 80.),
+                if now { "Сейчас!" } else { "Прыжок" },
+                Act::Jump,
+                if now { MINT } else { GOLD },
             );
         }
         if let Some(t) = g.input.stick {
@@ -557,7 +545,7 @@ impl Canvas<'_> {
             );
             let p = t.start + (t.at - t.start).clamp_length_max(62.);
             self.layer(rect(p.x, p.y, 55., 55.), Paint::Block(WHITE, 29., 0.72), 0.);
-        } else if ready && !bridge && !reaction {
+        } else if ready && !reaction {
             let tx = if left { w - 44. } else { 44. };
             let ty = if minimal { h - 43. } else { h - 65. };
             let phase = if slot.calm { 0. } else { g.clock * 4. };
@@ -727,8 +715,32 @@ impl Canvas<'_> {
                 back(self);
             }
             Screen::Closet => {
-                self.panel(rect(x, top, w, 70.), DARK, 21.);
-                self.title(top, "Гардероб");
+                let colors = progress::Look::COLORS;
+                let selected = p.look.selected();
+                self.panel(rect(x, top + 38., w, 132.), DARK, 22.);
+                self.text(rect(x - 77., top + 4., 197., 44.), "Гардероб", 27., WHITE);
+                self.text(
+                    rect(x + 97., top + 4., 155., 40.),
+                    colors[selected].1,
+                    18.,
+                    SOFT,
+                );
+                let spacing = (w - 12.) / colors.len() as f32;
+                for (i, (rgb, _)) in colors.into_iter().enumerate() {
+                    let cx = x + (i as f32 - 3.) * spacing;
+                    let cy = top + 64.;
+                    if i == selected {
+                        self.panel(rect(cx, cy, 51., 51.), WHITE, 26.);
+                        self.panel(rect(cx, cy, 45., 45.), DARK, 23.);
+                    }
+                    self.panel(rect(cx, cy, 40., 40.), rgb, 20.);
+                    if i == selected {
+                        self.bar(rect(cx - 5., cy + 2., 10., 4.), DARK, 0.77);
+                        self.bar(rect(cx + 3., cy, 18., 4.), DARK, -0.89);
+                    }
+                    self.hits
+                        .push((rect(cx, cy, spacing - 0.5, 64.), Act::Color(i as u8)));
+                }
                 let u = p.unlocked();
                 let gear = [
                     ("Полоса", u.stripe, p.look.stripe, "Пройди лаву"),
@@ -949,7 +961,19 @@ impl Canvas<'_> {
                     if lost { WHITE } else { GOLD },
                 );
                 let me = &s.runners[0];
-                let result = if lost {
+                let result = if let Some(bridge) = s.bridge_state() {
+                    format!(
+                        "Плит пройдено  {}/{}   •   {:.1} с",
+                        bridge.passed,
+                        bridge.total,
+                        me.finish_tick.or(me.out_tick).unwrap_or(s.tick) as f32 / 60.
+                    )
+                } else if lost && s.arena == Arena::SweepFinal {
+                    format!(
+                        "Продержался  {:.1} с",
+                        me.out_tick.unwrap_or(s.tick) as f32 / 60.
+                    )
+                } else if lost {
                     format!(
                         "Дистанция {:.1} м   •   {:.1} с",
                         me.s.max(0.),
@@ -1006,7 +1030,9 @@ impl Canvas<'_> {
                         MINT,
                     );
                 } else {
-                    let tip = if lost {
+                    let tip = if s.outcome == Outcome::Lost(rules::LossReason::Accuracy) {
+                        "В серии важна точность прыжка"
+                    } else if lost {
                         [
                             "Веди героя к жёлтым стрелкам",
                             "Запомни светлую плиту",
@@ -1439,6 +1465,68 @@ mod tests {
         assert_eq!(g.store.slot().cups, 3);
         assert_eq!(g.store.slot().best["lava_rise/start/normal"], 2197);
         assert_eq!(g.store.data.slots[1], second);
+    }
+    #[test]
+    fn palette_is_free_persistent_and_independent_for_both_players() {
+        let (mut g, dir) = isolated();
+        g.go(Screen::Closet);
+        assert_eq!(g.store.slot().look.player_color(), 0xffde04);
+        for (i, &(rgb, _)) in progress::Look::COLORS.iter().enumerate() {
+            tap(&mut g, Act::Color(i as u8));
+            g.store = Store::load(dir.path().to_owned(), 2);
+            assert_eq!(g.store.slot().look.player_color(), rgb);
+            assert_eq!(g.store.slot().cups, 0);
+            assert!(!g.store.slot().unlocked().suit);
+        }
+        let first = g.store.slot().look.clone();
+        g.store.data.active = 1;
+        assert_eq!(g.store.slot().look.player_color(), 0xffde04);
+        tap(&mut g, Act::Color(2));
+        g.store = Store::load(dir.path().to_owned(), 2);
+        assert_eq!(g.store.data.slots[0].look, first);
+        assert_eq!(g.store.slot().look.color_index, 2);
+        g.store.edit().look.color_index = 255;
+        assert_eq!(g.store.slot().look.player_color(), 0xffde04);
+    }
+    #[test]
+    fn bridge_taps_keep_the_first_contact_and_preview_hides_the_answer() {
+        let (mut g, _dir) = isolated();
+        let left = Vec2::new(100., 760.);
+        let right = Vec2::new(310., 760.);
+        g.train(Arena::MemoryBridge, 0, true);
+        let ui = buttons(&g);
+        let side = g.session.bridge_state().unwrap().directions[0];
+        let (correct, wrong) = if side < 0 {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        pointer(&mut g, &ui, 1, correct, Started);
+        pointer(&mut g, &ui, 2, wrong, Started);
+        assert_eq!(g.input.next.side, side);
+        advance(&mut g, 1. / 60.);
+        assert_eq!(g.session.bridge_state().unwrap().chosen, side);
+        for _ in 0..45 {
+            advance(&mut g, 1. / 60.);
+        }
+        assert_eq!(g.session.bridge_state().unwrap().passed, 1);
+        g.store.edit().level = Level::Pro;
+        g.train(Arena::MemoryBridge, 0, true);
+        let ui = buttons(&g);
+        pointer(&mut g, &ui, 3, left, Started);
+        assert_eq!(g.screen, Screen::Run);
+        assert!(!g.input.next.tap);
+        for _ in 0..83 {
+            advance(&mut g, 1. / 60.);
+        }
+        pointer(&mut g, &ui, 4, right, Started);
+        advance(&mut g, 1. / 60.);
+        let state = g.session.bridge_state().unwrap();
+        assert_eq!(state.phase, rules::BridgePhase::Ready);
+        assert_eq!(state.directions, [0, 0]);
+        tap(&mut g, Act::Preview);
+        advance(&mut g, 1. / 60.);
+        assert!(g.session.bridge_state().unwrap().replay);
     }
     #[test]
     fn no_overlapping_actions_on_settings_dual_screen_and_portrait() {
