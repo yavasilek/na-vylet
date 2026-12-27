@@ -225,8 +225,9 @@ impl Updater {
                 (
                     format!("Доступна {}", m.version_name),
                     format!(
-                        "{}\n{:.2} МиБ\nПрогресс сохранится. Игра закроется при установке.",
-                        m.notes_ru.join("\n"), mib(m.size_bytes)
+                        "Размер файла   {} МиБ\nПрогресс сохранится. При установке игра закроется.\n{}",
+                        format!("{:.2}", mib(m.size_bytes)).replace('.', ","),
+                        m.notes_ru.join("\n")
                     ),
                     vec![(Download, "Скачать"), later],
                 )

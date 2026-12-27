@@ -4,6 +4,17 @@ use super::*;
 pub(super) struct Motion {
     red_counted: bool,
 }
+/// Remaining and duration count simulation ticks in the current colour only.
+/// The HUD never needs to predict the next phase from wall time.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SignalState {
+    pub light: PartKind,
+    pub remaining: u32,
+    pub duration: u32,
+    pub distance: f32,
+    pub length: f32,
+    pub penalized: bool,
+}
 #[derive(Debug, Clone, Copy)]
 struct Phase {
     start: u32,
@@ -100,14 +111,29 @@ impl Signal {
         p.end += epoch * period;
         (i, p)
     }
-    pub(super) fn light(&self, ctx: Context) -> PartKind {
+    fn phase_info(&self, ctx: Context) -> (PartKind, u32, u32) {
         let (_, p) = self.phase(ctx.tick);
+        let warning = p.red - ctx.warning(ctx.choose(54, 36));
         if ctx.tick >= p.red {
-            PartKind::Red
-        } else if p.red - ctx.tick <= ctx.warning(ctx.choose(54, 36)) {
-            PartKind::Warning
+            (PartKind::Red, p.red, p.end)
+        } else if ctx.tick >= warning {
+            (PartKind::Warning, warning, p.red)
         } else {
-            PartKind::Green
+            (PartKind::Green, p.start, warning)
+        }
+    }
+    pub(super) fn light(&self, ctx: Context) -> PartKind {
+        self.phase_info(ctx).0
+    }
+    pub(super) fn state(&self, ctx: Context, r: &Runner) -> SignalState {
+        let (light, start, end) = self.phase_info(ctx);
+        SignalState {
+            light,
+            remaining: end - ctx.tick,
+            duration: end - start,
+            distance: r.s,
+            length: self.length,
+            penalized: light == PartKind::Red && r.red.red_counted,
         }
     }
     pub fn step(&self, ctx: Context, r: &mut Runner, input: Input) {
@@ -159,6 +185,45 @@ impl Signal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn displayed_countdown_tracks_every_phase_and_practice_wrap() {
+        for rookie in [true, false] {
+            for help in [false, true] {
+                let mut ctx = Context {
+                    seed: 23,
+                    variant: 2,
+                    rookie,
+                    tick: 0,
+                    free: true,
+                    help,
+                };
+                let r = Runner::new(PLAYER, ctx);
+                let signal = Signal::new(ctx, &mut []);
+                let mut parts = vec![];
+                let mut previous = None::<SignalState>;
+                for tick in 0..=signal.phases.last().unwrap().end + 1 {
+                    ctx.tick = tick;
+                    let state = signal.state(ctx, &r);
+                    assert!((1..=state.duration).contains(&state.remaining));
+                    if state.light == PartKind::Warning {
+                        assert_eq!(state.duration, ctx.warning(ctx.choose(54, 36)));
+                    }
+                    if let Some(last) = previous {
+                        if last.light == state.light {
+                            assert_eq!(state.remaining + 1, last.remaining);
+                        } else {
+                            assert_eq!(last.remaining, 1);
+                            assert_eq!(state.remaining, state.duration);
+                        }
+                    }
+                    parts.clear();
+                    signal.parts(ctx, &mut parts);
+                    assert_eq!(parts.last().unwrap().kind, state.light);
+                    previous = Some(state);
+                }
+            }
+        }
+    }
     #[test]
     fn every_signal_plan_survives_an_immediate_warning_release() {
         for seed in 0..100 {

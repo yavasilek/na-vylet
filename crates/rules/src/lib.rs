@@ -177,6 +177,7 @@ pub use floor::FloorState;
 mod ghost;
 pub use ghost::Ghost;
 mod jump;
+pub use jump::RopeState;
 mod lava;
 mod maze;
 mod penta;
@@ -184,6 +185,7 @@ pub use penta::{PentaStage, PentaState};
 mod session;
 mod signal;
 pub use session::{CourseCue, Session};
+pub use signal::SignalState;
 
 pub const AXIS_RADIUS: f32 = 0.28;
 /// Spacing in metres between adjacent Symbol Floor tile centres.

@@ -687,6 +687,25 @@ fn secondary_limit_without_headers_retries_after_a_minute() {
 }
 
 #[test]
+fn offer_shows_size_and_save_information_before_release_notes() {
+    let rig = Rig::new();
+    let u = rig.offered();
+    let State::Offer(offer) = &u.state else {
+        unreachable!()
+    };
+    let view = u.view();
+    let (intro, notes) = view.text.split_once(&offer.manifest.notes_ru[0]).unwrap();
+    assert!(intro.starts_with("Размер файла"));
+    assert!(intro.contains("МиБ"));
+    assert!(intro.contains("Прогресс сохранится"));
+    assert!(intro.contains("игра закроется"));
+    assert_eq!(
+        format!("{}{notes}", offer.manifest.notes_ru[0]),
+        offer.manifest.notes_ru.join("\n")
+    );
+}
+
+#[test]
 fn equal_and_older_versions_never_show_download() {
     for (code, expected) in [(2, "актуальная версия"), (3, "Установленная версия новее")]
     {

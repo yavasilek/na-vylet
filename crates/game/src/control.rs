@@ -113,6 +113,7 @@ impl Controls {
 pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: TouchPhase) {
     let local = g.area.local(point);
     let zone = ui.hit(local);
+    let rope_start = g.screen == Screen::Ready && g.session.arena == Arena::RopeRun;
     match phase {
         TouchPhase::Started => {
             let t = Touch {
@@ -137,7 +138,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     }
                 } else if matches!(a, Act::Jump | Act::Preview) {
                     g.start();
-                    g.act(a);
+                    if !rope_start {
+                        g.act(a);
+                    }
                 } else if g.input.press.is_none() {
                     g.input.press = Some(t);
                 }
@@ -159,6 +162,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     return;
                 }
                 g.start();
+                if rope_start {
+                    return;
+                }
                 if arena == Arena::MemoryBridge {
                     bridge_input(g, if local.x < g.area.size.x * 0.5 { -1 } else { 1 });
                     return;
@@ -205,6 +211,11 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
         TouchPhase::Ended => {
             if let Some(t) = g.input.stick.filter(|t| t.id == id) {
                 g.input.stick = None;
+                // Only a live hold is movement on the signal track. A
+                // press AND release between ticks must not trip a red light.
+                if g.session.arena == Arena::StopGo {
+                    g.input.next.held = false;
+                }
                 // Commit on release, never on a drag, hold across waves or
                 // secondary contact. Keep a short tap until the next tick.
                 if let Some((wave, index)) = g.input.floor_press.take()
@@ -395,6 +406,7 @@ pub fn step(
             0
         };
         if keys.any_just_pressed([Space, KeyW, ArrowUp, ArrowDown, KeyS]) || side != 0 {
+            let rope_start = g.screen == Screen::Ready && g.session.arena == Arena::RopeRun;
             g.start();
             if g.session.arena == Arena::MemoryBridge {
                 bridge_input(g, side);
@@ -402,7 +414,7 @@ pub fn step(
                 if keys.just_pressed(Space) || side != 0 {
                     penta_input(g, side);
                 }
-            } else if keys.just_pressed(Space) || side != 0 {
+            } else if !rope_start && (keys.just_pressed(Space) || side != 0) {
                 g.input.next.tap = true;
                 g.input.next.side = side;
             }

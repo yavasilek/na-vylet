@@ -106,6 +106,12 @@ fn record(
         "penta-choice",
         "penta-jump",
         "penta-stop",
+        "signal-go",
+        "signal-release",
+        "signal-stop",
+        "rope-high",
+        "rope-jump",
+        "rope-boost",
     ];
     let end = if run.thumbs { 8 } else { modes.len() as u32 };
     if n >= end {
@@ -348,10 +354,47 @@ fn record(
                 // Hold an exact tick during the automated capture.
                 g.start();
             }
+            28..=30 => {
+                use rules::PartKind::*;
+                g.session = Session::training(Arena::StopGo, Level::Rookie, 19, 0);
+                g.ready();
+                let light = [Green, Warning, Red][(n - 28) as usize];
+                loop {
+                    let s = g.session.signal_state().unwrap();
+                    if s.light == light && s.remaining <= s.duration * 2 / 3 {
+                        break;
+                    }
+                    g.session.step(Input {
+                        held: s.light == Green,
+                        ..default()
+                    });
+                    assert!(g.session.tick < 500);
+                }
+                g.start();
+            }
+            31..=33 => {
+                g.session = Session::training(Arena::RopeRun, Level::Rookie, 12, 2);
+                g.ready();
+                loop {
+                    let r = g.session.rope_state().unwrap();
+                    if (n == 31 && r.high && r.warning && r.eta < 0.75)
+                        || (n == 32 && r.jump_now)
+                        || (n == 33 && r.boost && !r.airborne)
+                    {
+                        break;
+                    }
+                    g.session.step(Input {
+                        tap: r.jump_now && r.eta <= 0.35,
+                        ..default()
+                    });
+                    assert!(g.session.tick < 600 && g.session.outcome == Outcome::Running);
+                }
+                g.start();
+            }
             _ => {}
         }
     }
-    if (24..=27).contains(&n) {
+    if (24..=33).contains(&n) {
         // Cancel this frame's dt before the input system advances the clock.
         g.accumulator = -time.delta_secs_f64();
     }

@@ -11,6 +11,7 @@ mod maze;
 mod motion;
 mod rivals;
 mod tiles;
+mod track;
 
 pub(super) use rivals::rival_color;
 
@@ -778,7 +779,13 @@ pub fn draw(
         } else {
             0.
         };
-        for mut part in f.parts.iter().copied() {
+        let parts = if matches!(s.arena, ArenaId::RopeRun | ArenaId::StopGo) {
+            track::draw(&mut b, &f.parts, &g, pos);
+            &[][..]
+        } else {
+            f.parts.as_slice()
+        };
+        for mut part in parts.iter().copied() {
             if let Some(board) = &floor
                 && tiles::draw(&mut b, board, &mut part)
             {
@@ -1032,7 +1039,8 @@ pub fn draw(
                     1.
                 }),
                 perceptual_roughness: 0.54,
-                unlit: matches!(item.tint, MINT | 0xffeb00 | 0xffd735),
+                unlit: matches!(item.tint, MINT | 0xffeb00 | 0xffd735)
+                    || track::luminous(item.tint),
                 alpha_mode: if item.tint == 0x80faff {
                     AlphaMode::Blend
                 } else {

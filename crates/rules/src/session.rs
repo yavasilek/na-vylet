@@ -474,6 +474,18 @@ impl Session {
         };
         Some(penta.state(self.ctx(), &self.runners[0]))
     }
+    pub fn signal_state(&self) -> Option<SignalState> {
+        let Course::Stop(signal) = &self.course else {
+            return None;
+        };
+        Some(signal.state(self.ctx(), &self.runners[0]))
+    }
+    pub fn rope_state(&self) -> Option<RopeState> {
+        let Course::Rope(track) = &self.course else {
+            return None;
+        };
+        Some(track.state(self.ctx(), &self.runners[0]))
+    }
     pub fn sweep_step_radians(&self) -> f32 {
         match &self.course {
             Course::Sweep(t) => t.step_radians(self.tick),
@@ -490,7 +502,7 @@ impl Session {
             Course::Lava(t) => t.countdown(ctx).map(CourseCue::Countdown),
             Course::Stop(t) if t.light(ctx) == PartKind::Warning => Some(CourseCue::Stop),
             Course::Sweep(t) if t.jump_now(ctx, r) => Some(CourseCue::Jump),
-            Course::Rope(t) if t.jump_now(r) => Some(CourseCue::Jump),
+            Course::Rope(t) if t.state(ctx, r).jump_now => Some(CourseCue::Jump),
             Course::Bridge(_) if r.bridge.landed_now(ctx) => Some(CourseCue::Landing),
             _ => None,
         }

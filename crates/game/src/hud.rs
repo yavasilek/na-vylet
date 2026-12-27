@@ -1,6 +1,7 @@
 use super::*;
 mod bridge;
 mod penta;
+mod reaction;
 mod records;
 mod tiles;
 use bevy::ui::widget::ImageNode;
@@ -495,11 +496,19 @@ impl Canvas<'_> {
             self.panel(rect(gx, 109., 313., 47.), NAVY, 17.);
             self.text(rect(gx, 107., 299., 49.), goal, 24., GOLD);
         }
+        if let Some(signal) = s.signal_state() {
+            self.signal_track(signal, ready);
+            return;
+        }
+        if let Some(rope) = s.rope_state() {
+            self.rope_track(rope, ready, left);
+            return;
+        }
         let mut hint = s.hint();
         if g.input.hint_until > g.clock {
             hint = "Коснись нижней части".into();
         }
-        let reaction = matches!(s.arena, Arena::RopeRun | Arena::SweepFinal);
+        let reaction = s.arena == Arena::SweepFinal;
         let show = ready
             || g.elapsed < 2.8
             || s.arena != Arena::LavaRise
@@ -1110,7 +1119,7 @@ impl Canvas<'_> {
                             "Запомни светлую плиту",
                             "Прыгай до касания балки",
                             "На жёлтом отпускай палец",
-                            "Прыгай перед тросом",
+                            "Нажми по сигналу «Сейчас!»",
                             "Ищи открытые проходы",
                             "Замри на нужном знаке",
                             "Смотри на следующий жест",
@@ -1318,6 +1327,7 @@ mod tests {
     use super::*;
     use bevy::input::touch::TouchPhase::{Canceled, Ended, Moved, Started};
 
+    mod reaction;
     mod tournament;
     mod upgrade;
 

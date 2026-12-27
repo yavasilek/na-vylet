@@ -7,7 +7,8 @@ const BEAM_RADIUS: f32 = 0.15;
 const BEAM_AXIS_Y: f32 = 0.21;
 const CONTACT_RADIUS: f32 = AXIS_RADIUS + BEAM_RADIUS;
 const SPEED: f32 = 3.;
-const HIT_RADIUS: f32 = AXIS_RADIUS + 0.09;
+const ROPE_RADIUS: f32 = 0.09;
+const HIT_RADIUS: f32 = AXIS_RADIUS + ROPE_RADIUS;
 const BOOST_SPEED: f32 = 0.36;
 const BOOST_TICKS: u32 = 30;
 #[derive(Debug, Clone, Default)]
@@ -25,6 +26,7 @@ pub(super) struct Motion {
     count: u32,
     rope: usize,
     boost: u32,
+    accurate: bool,
 }
 fn height(ticks: u32) -> f32 {
     flight(ticks as f32)
@@ -388,6 +390,22 @@ impl Sweep {
     }
 }
 
+/// Player-visible state of the next rope. Times include any remaining
+/// rescue pause, and the approach indicator reaches one at the rope axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RopeState {
+    pub cleared: usize,
+    pub total: usize,
+    pub high: bool,
+    pub warning: bool,
+    pub jump_now: bool,
+    pub airborne: bool,
+    pub boost: bool,
+    pub rescue: bool,
+    pub approach: f32,
+    pub eta: f32,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct Ropes {
     lines: Vec<(f32, f32)>,
@@ -423,8 +441,76 @@ impl Ropes {
         }
         left as f32 * DT
     }
+    fn lead(ctx: Context) -> f32 {
+        ctx.warning(ctx.choose(60, 42)) as f32 * DT
+    }
     fn warning(ctx: Context, r: &Runner, s: f32) -> bool {
-        Self::eta(r, s - HIT_RADIUS) <= (ctx.warning(ctx.choose(60, 42)) + 1) as f32 * DT
+        // One tick of margin covers a warning boundary between updates.
+        r.active()
+            && r.rescue_ticks == 0
+            && r.s <= s
+            && Self::eta(r, s - HIT_RADIUS) <= Self::lead(ctx) + DT
+    }
+    pub fn state(&self, ctx: Context, r: &Runner) -> RopeState {
+        let motion = &r.jump;
+        let rescue = r.rescue_ticks > 0;
+        let airborne = !rescue
+            && (motion.deferred.is_some()
+                || motion.queue.is_some()
+                || motion
+                    .start
+                    .is_some_and(|start| ctx.tick.saturating_sub(start) < JUMP));
+        let mut state = RopeState {
+            cleared: motion.rope,
+            total: self.lines.len(),
+            high: false,
+            warning: false,
+            jump_now: false,
+            airborne,
+            boost: motion.boost > 0,
+            rescue,
+            approach: 0.,
+            eta: 0.,
+        };
+        if let Some(&(s, h)) = self.lines.get(motion.rope) {
+            let eta = Self::eta(r, s).max(0.);
+            state.eta = eta + r.rescue_ticks as f32 * DT;
+            state.high = h > 0.4;
+            state.warning = Self::warning(ctx, r, s);
+            let contact_span = eta - Self::eta(r, s - HIT_RADIUS);
+            state.approach = (1. - state.eta / (Self::lead(ctx) + contact_span)).clamp(0., 1.);
+            state.jump_now = state.warning && !airborne && Self::safe_tap(ctx, r, s, h, eta);
+        }
+        state
+    }
+    fn advance(ctx: Context, r: &mut Runner, tap: bool, eta: f32) {
+        control(ctx, r, tap, eta);
+        r.s += Self::stride(r.jump.boost);
+        r.jump.boost = r.jump.boost.saturating_sub(1);
+    }
+    fn safe_tap(ctx: Context, r: &Runner, s: f32, h: f32, eta: f32) -> bool {
+        // The displayed instruction can produce input no sooner than the
+        // next tick. Reuse the actual queue, take-off correction and stride
+        // rather than estimating a rectangular window around the apex.
+        let next = ctx.tick + 1;
+        let latest = next + ctx.choose(9, 6);
+        if r.jump.ready > latest || eta > (JUMP + 1 + 9 + 7) as f32 * DT {
+            return false;
+        }
+        let mut probe = r.clone();
+        let mut future = ctx;
+        // The horizon is bounded by the jump, input buffer, correction and
+        // the last radius of contact. Shields never make an unsafe tap valid.
+        while probe.s <= s + HIT_RADIUS {
+            future.tick += 1;
+            let before = probe.s;
+            let ticks = Self::eta(&probe, s) * HZ as f32;
+            Self::advance(future, &mut probe, future.tick == next, ticks);
+            if rope_collision(future, &probe, before, s, h) {
+                return false;
+            }
+        }
+        probe.jump.start.is_some_and(|start| start >= next)
     }
     pub fn new(ctx: Context, runners: &mut [Runner]) -> Self {
         for r in runners {
@@ -465,75 +551,80 @@ impl Ropes {
         } else {
             bot_jump(ctx, r, eta, index as u32)
         };
-        control(ctx, r, tap, eta);
         let before = r.s;
-        r.s += Self::stride(r.jump.boost);
-        r.jump.boost = r.jump.boost.saturating_sub(1);
+        Self::advance(ctx, r, tap, eta);
         r.line_pose();
         if let Some((s, h)) = next {
             if rope_collision(ctx, r, before, s, h) {
                 if r.shield() {
                     r.rescue_ticks = HZ;
-                    r.jump.rope += 1;
-                    r.y = 0.;
+                    r.jump = Motion {
+                        rope: index + 1,
+                        ..Default::default()
+                    };
+                    r.y = r.ground;
                 } else {
                     r.lose(ctx.tick, LossReason::Rope);
                 }
                 return;
             }
+            if before < s && r.s >= s {
+                let crossing = (s - before) / (r.s - before);
+                r.jump.accurate = r.jump.start.is_some_and(|start| {
+                    let age = ctx.tick.saturating_sub(start) as f32 - 1. + crossing;
+                    (age - APEX as f32).abs() <= 3.
+                });
+            }
             if r.s > s + HIT_RADIUS {
                 r.jump.rope += 1;
                 r.recharge(ctx);
-                if r.jump
-                    .start
-                    .is_some_and(|t| (ctx.tick - t).abs_diff(APEX + 8) <= 3)
-                {
+                if std::mem::take(&mut r.jump.accurate) {
                     r.jump.boost = BOOST_TICKS;
                 }
             }
         }
         r.crossing(ctx.tick, before, self.end);
     }
-    pub(super) fn jump_now(&self, r: &Runner) -> bool {
-        self.lines
-            .get(r.jump.rope)
-            .is_some_and(|&(s, _)| Self::eta(r, s) <= 0.34)
-    }
     pub fn hint(&self, ctx: Context, r: &Runner) -> String {
-        if r.rescue_ticks > 0 {
+        let state = self.state(ctx, r);
+        if state.rescue {
             return "Страховка!".into();
         }
-        if let Some(&(s, h)) = self.lines.get(r.jump.rope) {
-            if self.jump_now(r) {
-                return "Прыгай!".into();
-            }
-            if Self::warning(ctx, r, s) {
-                return if h > 0.4 {
-                    "Высокий трос"
-                } else {
-                    "Впереди трос"
-                }
-                .into();
-            }
+        if state.jump_now {
+            return "Прыгай!".into();
         }
-        if r.jump.boost > 0 {
+        if state.warning {
+            return if state.high {
+                "Высокий трос"
+            } else {
+                "Впереди трос"
+            }
+            .into();
+        }
+        if state.boost {
             return "Точно! Ускорение".into();
         }
-        format!("Прыжок касанием   {}/{}", r.jump.rope, self.lines.len())
+        if state.cleared == state.total {
+            return "К финишу!".into();
+        }
+        if state.airborne {
+            return "В прыжке".into();
+        }
+        format!("Прыжок касанием   {}/{}", state.cleared, state.total)
     }
     pub fn parts(&self, ctx: Context, r: &Runner, out: &mut Vec<Part>) {
         out.push(Part::floor(0., -self.end / 2., 3.6, self.end + 7.));
         out.push(Part::finish(self.end, 3.6));
-        for &(s, h) in &self.lines {
-            let kind = if s >= r.s && Self::warning(ctx, r, s) {
+        for (index, &(s, h)) in self.lines.iter().enumerate() {
+            let kind = if index == r.jump.rope && Self::warning(ctx, r, s) {
                 PartKind::Warning
             } else {
                 PartKind::Edge
             };
             out.push(Part::new(
                 PartKind::Rope,
-                [0., h - 0.09, -s],
-                [3.85, 0.18, 0.18],
+                [0., h - ROPE_RADIUS, -s],
+                [3.85, 2. * ROPE_RADIUS, 2. * ROPE_RADIUS],
             ));
             out.push(Part::new(kind, [0., 0.015, -s], [3.6, 0.03, 0.34]));
         }
@@ -544,13 +635,41 @@ pub(super) fn rope_collision(ctx: Context, r: &Runner, before: f32, s: f32, heig
         return false;
     }
     let span = (r.s - before).max(f32::EPSILON);
-    clearance(
-        ctx,
-        r,
-        (s - HIT_RADIUS - before) / span,
-        (s + HIT_RADIUS - before) / span,
-    ) <= height
+    let enter = ((s - HIT_RADIUS - before) / span).clamp(0., 1.);
+    let leave = ((s + HIT_RADIUS - before) / span).clamp(0., 1.);
+    if r.ground + clearance(ctx, r, enter, leave) > height {
+        return false;
+    }
+    // Measure to the vertical capsule axis. A high rope may be level with
+    // the cylindrical section when the runner is still on the ground.
+    let axis = height - ROPE_RADIUS;
+    let age = r.jump.start.map(|t| ctx.tick.saturating_sub(t) as f32 - 1.);
+    let separation2 = |u: f32| {
+        let soles = r.ground + age.map_or(0., |t| flight(t + u));
+        let vertical = (soles + AXIS_RADIUS - axis).max(0.);
+        let along = (before - s) + span * u;
+        along * along + vertical * vertical
+    };
+    let limit = HIT_RADIUS * HIT_RADIUS;
+    if separation2(enter) <= limit || separation2(leave) <= limit {
+        return true;
+    }
+    // A tangent between two clear samples still counts. The squared
+    // separation is convex over the short near-ground interval of this tick.
+    let (mut lo, mut hi) = (enter, leave);
+    for _ in 0..18 {
+        let third = (hi - lo) / 3.;
+        if separation2(lo + third) < separation2(hi - third) {
+            hi -= third;
+        } else {
+            lo += third;
+        }
+    }
+    separation2((hi + lo) * 0.5) <= limit
 }
+
+#[cfg(test)]
+mod rope_tests;
 
 #[cfg(test)]
 mod tests {
