@@ -133,7 +133,7 @@ fn start_only(g: &Game) -> bool {
     g.screen == Screen::Ready
         && matches!(
             g.session.arena,
-            Arena::RopeRun | Arena::BallToss | Arena::GoalKeeper
+            Arena::RopeRun | Arena::BallToss | Arena::GoalKeeper | Arena::TowerStack
         )
 }
 pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: TouchPhase) {
@@ -187,6 +187,16 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     return;
                 }
                 if g.input.stick.is_some() && stick {
+                    return;
+                }
+                if let Some(state) = g.session.balloon_state() {
+                    if state.can_pop
+                        && g.input.next.tile.is_none()
+                        && let Some(i) = floor::View::balloons(g.area).pick_balloon(local, &state)
+                    {
+                        g.start();
+                        g.input.next.tile = Some(i);
+                    }
                     return;
                 }
                 g.start();
@@ -292,7 +302,7 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
         }
         TouchPhase::Canceled => {
             g.input = default();
-            g.pause();
+            g.pause_because(Some("Касание прервано"));
         }
     }
 }
@@ -373,14 +383,11 @@ pub fn step(
         }
     }
     g.updater.poll();
-    g.dt = dt.min(0.1) as f32;
-    g.clock += g.dt;
-    g.elapsed += g.dt;
-    if g.interrupt_frame(interrupted || *suspended, dt) {
+    let Some(dt) = g.begin_frame(interrupted || *suspended, dt) else {
         ev.touch.clear();
         ev.wheel.clear();
         return;
-    }
+    };
     let keys = &ev.keys;
     use KeyCode::*;
     if back
@@ -459,7 +466,13 @@ pub fn step(
         if keys.any_just_pressed([Space, KeyW, ArrowUp, ArrowDown, KeyS]) || side != 0 {
             let start_only = start_only(g);
             g.start();
-            if g.session.arena == Arena::GoalKeeper {
+            if let Some(b) = g.session.balloon_state() {
+                if b.can_pop && g.input.next.tile.is_none() {
+                    let mut order = [0usize, 1, 2];
+                    order.sort_by(|&i, &j| b.positions[i][0].total_cmp(&b.positions[j][0]));
+                    g.input.next.tile = Some(order[(side + 1) as usize] as u8);
+                }
+            } else if g.session.arena == Arena::GoalKeeper {
                 if !start_only {
                     g.act(Act::Guard(side));
                 }

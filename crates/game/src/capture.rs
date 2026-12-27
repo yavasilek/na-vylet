@@ -24,6 +24,7 @@ struct Run {
     dt: Vec<f32>,
     entities: Vec<usize>,
     checks: String,
+    before_stall: Option<u32>,
     restarts: Vec<f32>,
     start: std::time::Instant,
 }
@@ -37,11 +38,26 @@ pub fn add(app: &mut App) {
             dt: vec![],
             entities: vec![],
             checks: String::new(),
+            before_stall: None,
             restarts: vec![],
             start: std::time::Instant::now(),
         })
         .add_systems(PreUpdate, record);
     }
+}
+
+fn build_tower(session: &mut Session, levels: usize) {
+    while session.tick < 2500 {
+        let t = session.tower_state().unwrap();
+        if t.placed == levels && t.can_drop && (t.aim - 1.22).abs() < 0.15 {
+            return;
+        }
+        session.step(Input {
+            tap: t.placed < levels && t.perfect,
+            ..default()
+        });
+    }
+    panic!("tower capture did not reach level {levels}");
 }
 
 fn record(
@@ -124,6 +140,12 @@ fn record(
         "keeper-save",
         "slalom-crowd",
         "keeper-curl",
+        "tower",
+        "tower-counter",
+        "tower-swing",
+        "balloons",
+        "balloon-wave",
+        "balloon-pop",
     ];
     let end = if run.thumbs {
         Arena::ALL.len() as u32
@@ -169,6 +191,26 @@ fn record(
             if frame == 18 {
                 g.pause();
             }
+            if n == end + 20 {
+                // The pipelined renderer delivers the delayed timestamp asynchronously.
+                // Compare gameplay across the Update that consumed that exact interval.
+                if frame == 11 {
+                    std::thread::sleep(std::time::Duration::from_millis(650));
+                }
+                if let Some(tick) = run.before_stall.take()
+                    && g.screen == Screen::Run
+                    && g.input.stick.map(|t| t.id) == Some(51)
+                    && g.dt == 0.
+                    && g.session.tick == tick
+                {
+                    run.checks
+                        .push_str("foreground stall: still running, no catch-up\n");
+                }
+                if (12..=16).contains(&frame) && time.delta_secs() > 0.48 && g.screen == Screen::Run
+                {
+                    run.before_stall = Some(g.session.tick);
+                }
+            }
             return;
         }
         if run.thumbs || n >= end + 21 {
@@ -199,6 +241,9 @@ fn record(
     if run.thumbs {
         if frame == 0 {
             g.session = Session::training(Arena::ALL[n as usize], Level::Rookie, 27, 0);
+            if g.session.arena == Arena::TowerStack {
+                build_tower(&mut g.session, 4);
+            }
             if g.session.arena == Arena::IceSlalom {
                 for _ in 0..138 {
                     let x = g.session.slalom_state().unwrap().target * 0.68;
@@ -516,10 +561,33 @@ fn record(
                     }
                 }
             }
+            46..=48 => {
+                g.session = Session::training(Arena::TowerStack, Level::Pro, 27, (n - 46) as u8);
+                g.ready();
+                if n > 46 {
+                    g.start();
+                    build_tower(&mut g.session, if n == 47 { 4 } else { 8 });
+                }
+            }
+            49..=51 => {
+                g.session = Session::training(Arena::BalloonPop, Level::Rookie, 27, (n - 49) as u8);
+                g.ready();
+                if n > 49 {
+                    g.start();
+                    for _ in 0..if n == 50 { 87 } else { 58 } {
+                        let b = g.session.balloon_state().unwrap();
+                        let i = b.symbols.iter().position(|&v| v == b.target).unwrap();
+                        g.session.step(Input {
+                            tile: (b.can_pop && (n == 51 || b.popped < 2)).then_some(i as u8),
+                            ..default()
+                        });
+                    }
+                }
+            }
             _ => {}
         }
     }
-    if (24..=45).contains(&n) {
+    if (24..=51).contains(&n) {
         // Cancel this frame's dt before the input system advances the clock.
         g.accumulator = -time.delta_secs_f64();
     }

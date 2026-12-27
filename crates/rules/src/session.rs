@@ -23,6 +23,8 @@ enum Course {
     Toss(toss::Toss),
     Slalom(slalom::Slalom),
     Keeper(keeper::Keeper),
+    Tower(tower::Tower),
+    Balloons(balloons::Balloons),
 }
 
 #[derive(Clone, Debug)]
@@ -116,6 +118,8 @@ impl Session {
             ArenaId::BallToss => 501 + 2 * variant as u64,
             ArenaId::IceSlalom => 600 + 2 * variant as u64,
             ArenaId::GoalKeeper => 601 + 2 * variant as u64,
+            ArenaId::TowerStack => 700 + 2 * variant as u64,
+            ArenaId::BalloonPop => 701 + 2 * variant as u64,
             _ => 78 + arena as u64 + 8 * variant as u64,
         };
         let round_seed = mix(seed, stream);
@@ -176,6 +180,14 @@ impl Session {
             ),
             ArenaId::GoalKeeper => (
                 Course::Keeper(keeper::Keeper::new(ctx, &mut runners)),
+                ctx.choose(55, 45),
+            ),
+            ArenaId::TowerStack => (
+                Course::Tower(tower::Tower::new(ctx, &mut runners)),
+                ctx.choose(55, 45),
+            ),
+            ArenaId::BalloonPop => (
+                Course::Balloons(balloons::Balloons::new(ctx, &mut runners)),
                 ctx.choose(55, 45),
             ),
         };
@@ -396,6 +408,16 @@ impl Session {
                     track.step(ctx, r, input);
                 }
             }
+            Course::Tower(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+            Course::Balloons(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
         }
         self.resolve();
     }
@@ -534,6 +556,25 @@ impl Session {
         };
         Some(track.state(self.ctx(), &self.runners[0]))
     }
+    pub fn tower_state(&self) -> Option<TowerState> {
+        let Course::Tower(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
+    pub fn balloon_state(&self) -> Option<BalloonState> {
+        let Course::Balloons(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
+    pub fn best_rival_score(&self) -> Option<usize> {
+        self.runners
+            .iter()
+            .skip(1)
+            .map(|r| r.tower.placed.max(r.balloons.popped))
+            .max()
+    }
     pub fn keeper_state(&self) -> Option<KeeperState> {
         let Course::Keeper(track) = &self.course else {
             return None;
@@ -599,6 +640,8 @@ impl Session {
             Course::Toss(t) => t.hint(ctx, r),
             Course::Slalom(t) => t.hint(ctx, r),
             Course::Keeper(t) => t.hint(ctx, r),
+            Course::Tower(t) => t.hint(ctx, r),
+            Course::Balloons(t) => t.hint(ctx, r),
         }
     }
     pub fn parts(&self) -> Vec<Part> {
@@ -623,6 +666,8 @@ impl Session {
             Course::Toss(t) => t.parts(ctx, r, parts),
             Course::Slalom(t) => t.parts(ctx, r, parts),
             Course::Keeper(t) => t.parts(ctx, r, parts),
+            Course::Tower(t) => t.parts(ctx, r, parts),
+            Course::Balloons(t) => t.parts(ctx, r, parts),
         }
     }
 }

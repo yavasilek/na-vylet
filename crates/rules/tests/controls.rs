@@ -97,6 +97,21 @@ impl Driver {
                 }
             }
             IceSlalom => axes(g.slalom_state().unwrap().target, 0.),
+            TowerStack => {
+                let t = g.tower_state().unwrap();
+                Input {
+                    tap: t.can_drop && t.perfect,
+                    ..Input::default()
+                }
+            }
+            BalloonPop => {
+                let b = g.balloon_state().unwrap();
+                let i = b.symbols.iter().position(|&n| n == b.target).unwrap();
+                Input {
+                    tile: b.can_pop.then_some(i as u8),
+                    ..Input::default()
+                }
+            }
             GoalKeeper => {
                 let k = g.keeper_state().unwrap();
                 Input {
@@ -207,7 +222,7 @@ fn play(g: &mut Session) {
 }
 
 #[test]
-fn all_72_training_modes_can_be_completed_by_visible_cues() {
+fn all_84_training_modes_can_be_completed_by_visible_cues() {
     for arena in ARENAS {
         for variant in 0..3 {
             for difficulty in [Pro, Rookie] {
@@ -333,7 +348,7 @@ fn checkpoint_rewind_discards_the_abandoned_ghost_segment() {
 }
 
 #[test]
-fn six_arenas_are_playable_across_100_seeds() {
+fn eight_arenas_are_playable_across_100_seeds() {
     for seed in 0..100 {
         for arena in [
             ChaseMaze,
@@ -342,6 +357,8 @@ fn six_arenas_are_playable_across_100_seeds() {
             BallToss,
             IceSlalom,
             GoalKeeper,
+            TowerStack,
+            BalloonPop,
         ] {
             for variant in 0..3 {
                 for difficulty in [Pro, Rookie] {

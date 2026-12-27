@@ -3,7 +3,7 @@ use rules::FloorState;
 use std::f32::consts::FRAC_PI_4;
 
 impl Canvas<'_> {
-    fn symbol(&mut self, x: f32, y: f32, n: u8, size: f32) {
+    pub(super) fn symbol(&mut self, x: f32, y: f32, n: u8, size: f32) {
         self.panel(
             rect(x, y, size, size),
             floor::COLORS[n as usize],

@@ -21,6 +21,34 @@ impl Controller {
             return Input::default();
         }
         let imperfect = matches!(self, Self::Delayed);
+        if let Some(t) = s.tower_state() {
+            let n = (t.placed + t.missed) as u64;
+            let late = (s.seed + 3 * n).is_multiple_of(7);
+            return Input {
+                tap: t.can_drop
+                    && if imperfect {
+                        s.tick.is_multiple_of(14) && (late || t.aligned)
+                    } else {
+                        t.perfect
+                    },
+                ..Input::default()
+            };
+        }
+        if let Some(b) = s.balloon_state() {
+            let n = (b.popped + b.missed) as u64;
+            let target = b
+                .symbols
+                .iter()
+                .position(|&symbol| symbol == b.target)
+                .unwrap();
+            let wrong = imperfect && (s.seed + 3 * n).is_multiple_of(5);
+            let index = (target + usize::from(wrong)) % 3;
+            return Input {
+                tile: (b.can_pop && (!imperfect || s.tick.is_multiple_of(82)))
+                    .then_some(index as u8),
+                ..Input::default()
+            };
+        }
         if let Some(ski) = s.slalom_state() {
             let leg = (ski.passed + ski.missed) as u64;
             let error = if imperfect {
@@ -147,7 +175,7 @@ fn simulate(arena: ArenaId) {
 fn main() {
     println!("# Баланс отборочных раундов");
     println!(
-        "\nКоманда из корня проекта — `cargo run --locked -p rules --example balance`. Для лавы взяты начальные значения 0–99. Для каждой спортивной арены взяты первые 100 начальных значений от нуля, при которых случайный турнир начинается на этой арене. На старте 12 участников. Каждая строка содержит 100 попыток, поэтому число случаев равно проценту."
+        "\nКоманда из корня проекта — `cargo run --locked -p rules --example balance`. Для лавы взяты начальные значения 0–99. Для каждой следующей арены взяты первые 100 начальных значений от нуля, при которых случайный турнир начинается на этой арене. На старте 12 участников. Каждая строка содержит 100 попыток, поэтому число случаев равно проценту."
     );
     simulate(ArenaId::LavaRise);
     println!(
@@ -160,6 +188,14 @@ fn main() {
     simulate(ArenaId::GoalKeeper);
     println!(
         "\nЭталон выбирает правильную сторону в первый доступный момент. Неточный контроллер реагирует за секунду до контакта и пропускает один из десяти ударов с начальным сдвигом, зависящим от номера попытки."
+    );
+    simulate(ArenaId::TowerStack);
+    println!(
+        "\nЭталон сбрасывает блок при точном совмещении. Неточный контроллер проверяет допустимое перекрытие раз в 14 тиков и на одной из семи попыток бросает груз при первой возможности."
+    );
+    simulate(ArenaId::BalloonPop);
+    println!(
+        "\nЭталон сразу нажимает на шар с нужным знаком. Неточный контроллер выбирает раз в 82 тика и в одном случае из пяти нажимает соседний шар."
     );
     println!(
         "\nВремя игрока фиксируется до ускоренного расчёта остальных участников. Прочерк означает отсутствие наблюдений. Эти данные характеризуют программные контроллеры. Для оценки сложности и удобства управления нужны игровые сеансы с людьми на телефоне."

@@ -1,5 +1,6 @@
 use super::*;
 mod bridge;
+mod carnival;
 mod challenges;
 mod penta;
 mod reaction;
@@ -412,7 +413,7 @@ impl Canvas<'_> {
                 WHITE,
             );
             self.hits.push((card, Act::Go(Screen::Select(a))));
-            if matches!(a, Arena::IceSlalom | Arena::GoalKeeper) && !p.won(a) {
+            if matches!(a, Arena::TowerStack | Arena::BalloonPop) && !p.won(a) {
                 let badge = rect(card.min.x + 42., card.max.y - 19., 66., 23.);
                 self.panel(badge, GOLD, 8.);
                 self.text(badge, "НОВОЕ", 13., NAVY);
@@ -488,6 +489,14 @@ impl Canvas<'_> {
             self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
         }
         let minimal = g.area.size.y < 550.;
+        if let Some(state) = s.tower_state() {
+            self.tower(state, ready);
+            return;
+        }
+        if let Some(state) = s.balloon_state() {
+            self.balloons(state);
+            return;
+        }
         if let Some(state) = s.slalom_state() {
             self.slalom(state, ready);
             return;
@@ -970,7 +979,12 @@ impl Canvas<'_> {
             }
             Screen::Pause => {
                 self.title(y - 202., "Пауза");
-                self.text(rect(x, y - 144., w, 44.), s.arena.title(), 22., MINT);
+                self.text(
+                    rect(x, y - 144., w, 44.),
+                    g.pause_note.unwrap_or(s.arena.title()),
+                    22.,
+                    MINT,
+                );
                 self.action(y - 57., "Продолжить", Act::Resume, GOLD);
                 self.action(
                     y + 21.,
@@ -1071,6 +1085,16 @@ impl Canvas<'_> {
                     format!(
                         "Отбито  {}/{}   •   Голы  {}",
                         state.saves, state.total, state.missed
+                    )
+                } else if lost && let Some(state) = s.tower_state() {
+                    format!(
+                        "Этажи  {}/{}   •   Мимо  {}",
+                        state.placed, state.total, state.missed
+                    )
+                } else if lost && let Some(state) = s.balloon_state() {
+                    format!(
+                        "Шары  {}/{}   •   Ошибки  {}",
+                        state.popped, state.total, state.missed
                     )
                 } else if lost && s.arena == Arena::SweepFinal {
                     format!(
@@ -1186,6 +1210,8 @@ impl Canvas<'_> {
                             "Бросай, когда метка в зелёной зоне",
                             "Веди белую метку между флажками",
                             "Для каждого мяча выбери сторону",
+                            "Жди, пока блок встанет по центру",
+                            "Ищи на шаре знак с образца",
                         ][s.arena as usize]
                     } else if s.outcome == Outcome::Champion && stage() >= 3 {
                         "Кубок добавлен в профиль"
@@ -1399,6 +1425,7 @@ mod tests {
     use super::*;
     use bevy::input::touch::TouchPhase::{Canceled, Ended, Moved, Started};
 
+    mod carnival;
     mod challenges;
     mod reaction;
     mod sports;
@@ -1479,16 +1506,60 @@ mod tests {
     fn loading_the_first_frame_keeps_the_start_line_ready() {
         let (mut g, _dir) = isolated();
         tap(&mut g, Act::Race);
-        assert!(g.interrupt_frame(false, 0.8));
+        assert_eq!(g.begin_frame(false, 0.8), None);
         assert_eq!((g.screen, g.session.tick), (Screen::Ready, 0));
-        assert!(g.interrupt_frame(true, 0.02));
+        assert_eq!(g.begin_frame(true, 0.02), None);
         assert_eq!(g.screen, Screen::Pause);
         tap(&mut g, Act::Resume);
         g.start();
-        assert!(!g.interrupt_frame(false, 1. / 30.));
+        assert_eq!(g.begin_frame(false, 1. / 30.), Some(1. / 30.));
         assert_eq!(g.screen, Screen::Run);
-        assert!(g.interrupt_frame(false, 0.8));
+        assert_eq!(g.begin_frame(false, 0.8), Some(0.));
+        assert_eq!(g.screen, Screen::Run);
+    }
+    #[test]
+    fn a_stall_keeps_live_input_and_freezes_the_entire_race_until_the_next_frame() {
+        let (mut g, _dir) = isolated();
+        tap(&mut g, Act::Race);
+        let at = Vec2::new(72., 644.);
+        let ui = buttons(&g);
+        pointer(&mut g, &ui, 7, at, Started);
+        advance(&mut g, 0.1);
+        let sample = |g: &Game| {
+            (
+                g.clock,
+                g.elapsed,
+                g.session.tick,
+                g.session.lava_y(),
+                g.session.runners.iter().map(|r| r.s).collect::<Vec<_>>(),
+            )
+        };
+        let before = sample(&g);
+        for delay in [0.481, 0.8, 3.2] {
+            let dt = g.begin_frame(false, delay).unwrap();
+            advance(&mut g, dt);
+            assert_eq!(sample(&g), before);
+            assert_eq!(g.screen, Screen::Run);
+            assert_eq!(g.input.stick.unwrap().id, 7);
+        }
+        let dt = g.begin_frame(false, 1. / 60.).unwrap();
+        advance(&mut g, dt);
+        assert_eq!(g.session.tick, before.2 + 1);
+        assert!(g.session.runners[0].s > before.4[0]);
+        let dt = g.begin_frame(false, 1.2).unwrap();
+        pointer(&mut g, &ui, 7, at, Ended);
+        advance(&mut g, dt);
+        assert!(!g.input.take().held);
+        assert_eq!(g.begin_frame(false, 0.45), Some(0.1));
+        assert_eq!(g.begin_frame(true, 1.2), None);
         assert_eq!(g.screen, Screen::Pause);
+        assert!(g.pause_note.is_some());
+        let tick = g.session.tick;
+        advance(&mut g, 1.);
+        assert_eq!(g.session.tick, tick);
+        tap(&mut g, Act::Resume);
+        tap(&mut g, Act::Pause);
+        assert_eq!(g.pause_note, None);
     }
     #[test]
     fn real_menu_hit_regions_hold_pause_cancel_and_two_fingers() {

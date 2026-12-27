@@ -36,12 +36,13 @@ try {
             }
         }
         if ($process.ExitCode) { throw "Ошибка рендера $size" }
-        foreach ($shot in @('menu','ready','lava','bridge','final','result','parents','select','settings','pause','defeat','slots','scroll','closet','bridge-show','bridge-choose','maze','bridge-ready','palette','final-jump','floor','floor-pair','floor-sequence','records','penta-wall','penta-choice','penta-jump','penta-stop','signal-go','signal-release','signal-stop','rope-high','rope-jump','rope-boost','stars','toss','new-maps','star-portal','toss-flight','slalom','slalom-moving','keeper','keeper-bounce','keeper-save','slalom-crowd','keeper-curl')){
+        foreach ($shot in @('menu','ready','lava','bridge','final','result','parents','select','settings','pause','defeat','slots','scroll','closet','bridge-show','bridge-choose','maze','bridge-ready','palette','final-jump','floor','floor-pair','floor-sequence','records','penta-wall','penta-choice','penta-jump','penta-stop','signal-go','signal-release','signal-stop','rope-high','rope-jump','rope-boost','stars','toss','new-maps','star-portal','toss-flight','slalom','slalom-moving','keeper','keeper-bounce','keeper-save','slalom-crowd','keeper-curl','tower','tower-counter','tower-swing','balloons','balloon-wave','balloon-pop')){
             $file=Get-Item -LiteralPath "$folder/$shot.png"
             if ($file.LastWriteTime -lt $started -or $file.Length -lt 10000){throw "Не подтверждён кадр $shot для $size."}
         }
         $states=@(Get-Content "$folder/states.txt" | Where-Object {$_ -like 'attempt *'})
         if (($states | Where-Object {$_ -match ' Ready total \d+ sound 0 meshes \d+$'}).Count -ne 21){throw "Состояние повторов не подтверждено для $size. См. states.txt"}
+        if (!(Select-String -LiteralPath "$folder/states.txt" -SimpleMatch 'foreground stall: still running, no catch-up' -Quiet)) { throw "Не подтверждена обработка задержки кадра для $size." }
         $metrics=Get-Content "$folder/metrics.txt"
         $counts=[regex]::Matches($metrics[1],'\d+') | ForEach-Object { [int]$_.Value }
         if ($counts.Count -ne 21 -or ($counts | Sort-Object -Unique).Count -gt 1) { throw "Число сущностей меняется на повторах $size. $($metrics[1])" }

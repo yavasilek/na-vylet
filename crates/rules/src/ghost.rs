@@ -68,7 +68,13 @@ impl Recording {
         if tick <= MAX_TICKS && tick.is_multiple_of(STRIDE) {
             self.samples.push(quantize(r));
         }
-        if tick <= MAX_TICKS && r.toss.hits.max(r.keeper.saves) > self.hit_ticks.len() {
+        let hits = r
+            .toss
+            .hits
+            .max(r.keeper.saves)
+            .max(r.tower.placed)
+            .max(r.balloons.popped);
+        if tick <= MAX_TICKS && hits > self.hit_ticks.len() {
             self.hit_ticks.push(tick);
         }
     }

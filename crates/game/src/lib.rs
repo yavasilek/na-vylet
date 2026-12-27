@@ -125,6 +125,7 @@ struct Game {
     input: Controls,
     session: Session,
     resume: Screen,
+    pause_note: Option<&'static str>,
     league: u64,
     accumulator: f64,
     prior: Vec<Vec3>,
@@ -159,6 +160,7 @@ impl Game {
             input: default(),
             session: Session::training(Arena::LavaRise, level, 0, 0),
             resume: Screen::Ready,
+            pause_note: None,
             league: 0,
             accumulator: 0.,
             prior: vec![],
@@ -216,21 +218,31 @@ impl Game {
         self.accumulator = 0.;
         self.page = 0;
     }
-    fn interrupt_frame(&mut self, focus_lost: bool, dt: f64) -> bool {
-        if !focus_lost && dt <= 0.48 {
-            return false;
+    fn begin_frame(&mut self, focus_lost: bool, dt: f64) -> Option<f64> {
+        if focus_lost {
+            self.pause_because(Some("Игра потеряла фокус"));
+            self.input = default();
+            return None;
         }
-        // Compiling the first arena's pipelines may stall the ready screen.
-        // Drop stale input, but only interrupt an actual race on a slow frame.
-        if focus_lost || self.screen == Screen::Run {
-            self.pause();
+        // A render stall alone says nothing about lifecycle. Keep reading touches
+        // (especially releases), but don't simulate an unseen interval.
+        if dt > 0.48 && self.screen != Screen::Run {
+            self.input = default();
+            return None;
         }
-        self.input = default();
-        true
+        let dt = if dt > 0.48 { 0. } else { dt.min(0.1) };
+        self.dt = dt as f32;
+        self.clock += self.dt;
+        self.elapsed += self.dt;
+        Some(dt)
     }
     fn pause(&mut self) {
+        self.pause_because(None);
+    }
+    fn pause_because(&mut self, note: Option<&'static str>) {
         if matches!(self.screen, Screen::Run | Screen::Ready) {
             self.resume = self.screen;
+            self.pause_note = note;
             self.go(Screen::Pause);
         }
     }

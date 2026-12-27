@@ -7,6 +7,7 @@ use std::{
     f32::consts::{FRAC_PI_2, PI},
 };
 
+mod balloons;
 mod keeper;
 mod maze;
 mod motion;
@@ -15,6 +16,7 @@ mod slalom;
 mod stars;
 mod tiles;
 mod toss;
+mod tower;
 mod track;
 
 pub(super) use rivals::rival_color;
@@ -41,6 +43,7 @@ enum Shape {
     Star,
     Slope,
     Alps,
+    Balloon,
 }
 use Shape::*;
 struct Item {
@@ -557,6 +560,7 @@ pub fn setup(
     mesh.insert(Star, meshes.add(stars::mesh()));
     mesh.insert(Slope, meshes.add(slalom::slope()));
     mesh.insert(Alps, meshes.add(slalom::alps()));
+    mesh.insert(Balloon, meshes.add(balloons::mesh()));
     mesh.insert(Rim, meshes.add(stadium::disc_rim()));
     mesh.insert(Arena, meshes.add(stadium::stadium(false)));
     let mut mat = HashMap::new();
@@ -630,6 +634,12 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
     if std::env::var_os("NAVYLET_CARDS").is_some() && std::env::var_os("NAVYLET_CAPTURE").is_some()
     {
         match s.arena {
+            ArenaId::TowerStack => {
+                return Transform::from_xyz(-3.2, 4.65, 4.6).looking_at(v(0., 2.12, -2.6), Vec3::Y);
+            }
+            ArenaId::BalloonPop => {
+                return Transform::from_xyz(0., 4., 6.3).looking_at(v(0., 4., 0.), Vec3::Y);
+            }
             ArenaId::IceSlalom => {
                 return Transform::from_xyz(pos.x + 1.25, 2.34, pos.z + 3.35)
                     .looking_at(v(pos.x * 0.35, 0.65, pos.z - 4.7), Vec3::Y);
@@ -667,6 +677,11 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
         }
         ArenaId::ChaseMaze => (pos + v(0., 10.8, 4.8) * span, pos + v(0., 0., -1.2)),
         ArenaId::StarHunt => return super::floor::View::hunt(g.area).camera,
+        ArenaId::BalloonPop => return super::floor::View::balloons(g.area).camera,
+        ArenaId::TowerStack => {
+            let look = v(0., 3.55, -2.6);
+            (look + v(0., 4.8, 12.6) * (0.77 / aspect).max(1.), look)
+        }
         ArenaId::IceSlalom => {
             let zoom = (0.60 / aspect).max(1.);
             (
@@ -795,7 +810,12 @@ pub fn draw(
         || f.view.translation.distance(want.translation) > 4.
         || matches!(
             s.arena,
-            ArenaId::SymbolFloor | ArenaId::StarHunt | ArenaId::BallToss | ArenaId::GoalKeeper
+            ArenaId::SymbolFloor
+                | ArenaId::StarHunt
+                | ArenaId::BallToss
+                | ArenaId::GoalKeeper
+                | ArenaId::TowerStack
+                | ArenaId::BalloonPop
         );
     f.scene = g.scene;
     let (mut tr, mut projection, mut msaa) = cam.into_inner();
@@ -914,6 +934,12 @@ pub fn draw(
         } else if s.arena == ArenaId::GoalKeeper {
             keeper::draw(&mut b, &g);
             &[][..]
+        } else if s.arena == ArenaId::TowerStack {
+            tower::draw(&mut b, &g);
+            &[][..]
+        } else if s.arena == ArenaId::BalloonPop {
+            balloons::draw(&mut b, &g);
+            &[][..]
         } else {
             f.parts.as_slice()
         };
@@ -955,8 +981,12 @@ pub fn draw(
                 b.cube(v(n as f32 * 0.5, 0.21, 0.), v(0.29, 0.075, 0.17), 0x80faff);
             }
         }
+        let individual = matches!(
+            s.arena,
+            ArenaId::GoalKeeper | ArenaId::TowerStack | ArenaId::BalloonPop
+        );
         if let Some(ghost) = &g.ghost
-            && s.arena != ArenaId::GoalKeeper
+            && !individual
             && let Some(at) = ghost.pose(s.tick as f32 + g.accumulator as f32 * 60.)
         {
             let p = Vec3::from(at);
@@ -988,8 +1018,8 @@ pub fn draw(
         let fraction = f.exit_clock.fraction(s.tick, g.accumulator);
         let departure = |r: &rules::Runner| rivals::departure(r, s.tick, fraction, animate_exits);
         for (i, r) in s.runners.iter().enumerate() {
-            if i != 0 && s.arena == ArenaId::GoalKeeper {
-                // Each competitor guards their own net. The HUD shows the leading score.
+            if i != 0 && individual {
+                // Each competitor has a separate field. The HUD shows the leading score.
                 continue;
             }
             let mut p = g.position(i);
@@ -1157,7 +1187,8 @@ pub fn draw(
                     } else {
                         0.
                     },
-                    mark: (i == 0).then_some(f.view.rotation),
+                    mark: (i == 0 && !matches!(s.arena, ArenaId::BalloonPop | ArenaId::TowerStack))
+                        .then_some(f.view.rotation),
                 },
                 &slot.look,
             );

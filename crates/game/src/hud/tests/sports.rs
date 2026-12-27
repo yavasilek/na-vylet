@@ -21,7 +21,7 @@ fn shortcut_opens_the_last_row_without_starting_a_race() {
             assert_eq!(g.screen, Screen::Home);
             assert_eq!(g.scroll, hud.max_scroll);
             let bottom = buttons(&g);
-            for arena in [Arena::IceSlalom, Arena::GoalKeeper] {
+            for arena in [Arena::TowerStack, Arena::BalloonPop] {
                 let act = Act::Go(Screen::Select(arena));
                 let at = center(&bottom, act);
                 assert_eq!(bottom.hit(at), Some(act));

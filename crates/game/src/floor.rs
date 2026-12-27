@@ -21,6 +21,42 @@ impl View {
     pub fn hunt(area: Area) -> Self {
         Self::frame(area, 0, 5.25)
     }
+    // Keep the balloon plane parallel to the screen. The HUD and the hit
+    // regions use this same projection, including on asymmetric fold panes.
+    pub fn balloons(area: Area) -> Self {
+        let Vec2 { x: w, y: h } = area.size;
+        let wide = w > h * 1.15;
+        let center = area.viewport.center();
+        let focal = area.viewport.height() * 0.5 / (fov(w / h) * 0.5).tan();
+        let half = w * 0.5 - if wide { 202. } else { 8. };
+        let scale = (half / 4.78).min((h - if wide { 88. } else { 264. }) / 7.7);
+        let focus = Vec2::new(w * 0.5, h * 0.5 + if wide { 5. } else { 6. });
+        let camera = Transform::from_xyz(
+            (center.x - focus.x) / scale,
+            4.12 + (focus.y - center.y) / scale,
+            focal / scale,
+        );
+        Self {
+            camera,
+            center,
+            focal,
+            size: 0,
+        }
+    }
+    pub fn balloon_radius(&self) -> f32 {
+        self.focal / self.camera.translation.z
+    }
+    pub fn pick_balloon(&self, at: Vec2, state: &rules::BalloonState) -> Option<u8> {
+        let reach = (self.balloon_radius() * 1.18).max(30.);
+        state
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| (i, self.project(p).distance(at)))
+            .filter(|&(_, d)| d <= reach)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i as u8)
+    }
     fn frame(area: Area, size: usize, half: f32) -> Self {
         let Vec2 { x: w, y: h } = area.size;
         let center = area.viewport.center();

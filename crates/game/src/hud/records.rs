@@ -92,9 +92,9 @@ impl Canvas<'_> {
         let column = if wide { (width - 18.) / 2. } else { w };
         let offset = (width - column) / 2.;
         let k = column / w;
-        // Other dialogs stop growing at 760. In portrait, give the records
-        // the extra height up to twelve full-size rows while keeping the insets.
-        let height = self.h.min(1028.);
+        // Use the room above 760 up to a full 56-unit row per arena.
+        let height = self.h.min((356. + 56. * count() as f32).max(760.));
+        let compact = !wide && height < 356. + 32. * count() as f32;
         let extra = (height - 760.).max(0.) / 2.;
         let top = top - extra;
         let bottom = bottom + extra;
@@ -123,6 +123,19 @@ impl Canvas<'_> {
                 rect(x - offset, top + 96., column, 104.),
                 rect(x + offset, top + 96., column, 104.),
             )
+        } else if compact {
+            // Put the profile beside the title so fourteen rows still fit
+            // without reducing any of the tap targets.
+            self.text(
+                rect(x - 99., top - 15., 182., 46.),
+                "Мои рекорды",
+                26.,
+                WHITE,
+            );
+            self.text(rect(x + 95., top - 28., 190., 24.), player, 16., MINT);
+            self.trophy(x + 31., top - 3., 0.57, GOLD);
+            self.text(rect(x + 117., top - 3., 140., 22.), cups, 16., WHITE);
+            (rect(x, top + 42., w, 56.), rect(x, top + 101., w, 56.))
         } else {
             self.text(rect(x, top - 9., w, 42.), "Мои рекорды", 33., WHITE);
             self.text(rect(x - 70., top + 28., w - 140., 28.), player, 18., MINT);
@@ -153,17 +166,29 @@ impl Canvas<'_> {
         } else {
             scores.len()
         };
-        let footer = if wide { 94. } else { 42. };
-        let row_space = bottom - footer - (top + 210.);
+        let footer = if wide {
+            94.
+        } else if compact {
+            36.
+        } else {
+            42.
+        };
+        let table_top = top + if compact { 156. } else { 210. };
+        let row_space = bottom - footer - table_top;
         let pitch = (row_space / rows as f32).min(56. * k);
         // The ribbons are taller than the disc. Keep both inside the row.
         let medal_scale = k.min((pitch - 3. * k) / 32.);
-        let start = top + 210. + (row_space - pitch * rows as f32) * 0.5;
+        let start = table_top + (row_space - pitch * rows as f32) * 0.5;
+        let (heading, heading_height) = if compact {
+            (start - 13., 22.)
+        } else {
+            (start - 21., 30.)
+        };
         self.text(
             if wide {
                 rect(x, start - 31., width, 46.)
             } else {
-                rect(x - 57., start - 21., w - 114., 30.)
+                rect(x - 57., heading, w - 114., heading_height)
             },
             format!("Пройдено {completed} из {}", scores.len()),
             18. * k,
@@ -171,13 +196,16 @@ impl Canvas<'_> {
         );
         if !wide {
             self.text(
-                rect(x + w * 0.5 - 57., start - 21., 110., 30.),
+                rect(x + w * 0.5 - 57., heading, 110., heading_height),
                 "Рекорд",
                 17.,
                 SOFT,
             );
         }
         let split = scores.len() > rows;
+        // Compensate for scaling down the virtual canvas on smaller devices.
+        let display_scale = game.area.scale * game.area.size.y / self.h;
+        let min_font = (15. / display_scale).min((pitch - 4. * k) * 0.86);
         for (i, (arena, score)) in scores.into_iter().enumerate() {
             let row = i % rows;
             let cx = if !split {
@@ -196,16 +224,16 @@ impl Canvas<'_> {
             );
             self.medal(cx - column * 0.5 + 23. * k, y, score.is_some(), medal_scale);
             self.text(
-                rect(cx - 35. * k, y, column - 162. * k, pitch - 4. * k),
+                rect(cx - 38. * k, y, column - 148. * k, pitch - 4. * k),
                 arena.title(),
-                18. * k,
+                (18. * k).max(min_font),
                 WHITE,
             );
             if let Some(ticks) = score {
                 self.text(
                     rect(right, y, 106. * k, pitch - 4. * k),
                     record_time(ticks),
-                    19. * k,
+                    (19. * k).max(min_font),
                     GOLD,
                 );
             } else {
@@ -324,13 +352,16 @@ mod tests {
             );
         }
         if stage() >= 5 {
-            assert_eq!(count(), 12);
+            assert_eq!(count(), 14);
         }
         for size in [
             Vec2::new(410., 744.),
             Vec2::new(410., 760.),
+            Vec2::new(410., 803.),
+            Vec2::new(410., 804.),
             Vec2::new(410., 911.),
             Vec2::new(410., 1028.),
+            Vec2::new(410., 1140.),
             Vec2::new(410., 1210.),
             Vec2::new(780., 744.),
             Vec2::new(790., 680.),
@@ -401,6 +432,9 @@ mod tests {
                     let spacing = name.center().y - previous.center().y;
                     assert!(spacing >= 32., "{size:?} {spacing}");
                     if size.y >= 1028. {
+                        assert!(spacing >= 47.9, "{size:?} {spacing}");
+                    }
+                    if size.y >= 356. + 56. * count() as f32 {
                         assert!((spacing - 56.).abs() < 0.1);
                     }
                 }
@@ -433,6 +467,30 @@ mod tests {
             assert!(medals.next().is_none());
             assert!(ribbons.next().is_none());
             assert!(canvas.hits.iter().all(|(r, _)| r.height() * scale >= 56.));
+        }
+
+        // Check the final font size after both the device and dialog scales.
+        game.area.scale = 0.75;
+        for size in [Vec2::new(410., 744.), Vec2::new(796., 416.)] {
+            game.area.size = size;
+            let (canvas, scale) = layout(&game);
+            for (i, arena) in Arena::ALL.into_iter().take(count()).enumerate() {
+                let time = format!("{},00 с", 20 + i);
+                for text in [arena.title(), time.as_str()] {
+                    let font = canvas
+                        .layers
+                        .iter()
+                        .find_map(|layer| match &layer.paint {
+                            Paint::Label(s, _, font, _) if s == text => Some(*font),
+                            _ => None,
+                        })
+                        .unwrap();
+                    assert!(
+                        (font * scale * game.area.scale).round() >= 15.,
+                        "{size:?} {text}"
+                    );
+                }
+            }
         }
     }
 }

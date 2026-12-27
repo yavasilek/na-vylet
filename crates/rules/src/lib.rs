@@ -80,11 +80,13 @@ pub enum ArenaId {
     BallToss,
     IceSlalom,
     GoalKeeper,
+    TowerStack,
+    BalloonPop,
 }
 
-pub const ARENAS: [ArenaId; 12] = ArenaId::ALL;
+pub const ARENAS: [ArenaId; 14] = ArenaId::ALL;
 impl ArenaId {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::LavaRise,
         Self::MemoryBridge,
         Self::SweepFinal,
@@ -97,6 +99,8 @@ impl ArenaId {
         Self::BallToss,
         Self::IceSlalom,
         Self::GoalKeeper,
+        Self::TowerStack,
+        Self::BalloonPop,
     ];
     pub fn title(self) -> &'static str {
         [
@@ -112,6 +116,8 @@ impl ArenaId {
             "Меткий бросок",
             "Ледовый слалом",
             "Вратарь",
+            "Башня",
+            "Воздушные шары",
         ][self as usize]
     }
     pub fn id(self) -> &'static str {
@@ -128,6 +134,8 @@ impl ArenaId {
             "ball_toss",
             "ice_slalom",
             "goal_keeper",
+            "tower_stack",
+            "balloon_pop",
         ][self as usize]
     }
     pub fn variants(self) -> [&'static str; 3] {
@@ -144,6 +152,8 @@ impl ArenaId {
             ["Три сектора", "Качели", "Дальний бросок"],
             ["Виражи", "Змейка", "Скользящие ворота"],
             ["Пенальти", "С отскоком", "Кручёный мяч"],
+            ["Этажи", "Встречный груз", "Качели"],
+            ["На ветру", "Волна", "Хоровод"],
         ][self as usize]
     }
 }
@@ -157,7 +167,7 @@ pub struct Input {
     pub tap: bool,
     pub side: i8,
     pub preview: bool,
-    /// One-shot destination: floor tile in row-major order, star index, or 8 for the portal.
+    /// One-shot destination: floor tile in row-major order, balloon or star index, or 8 for the portal.
     pub tile: Option<u8>,
 }
 /// Box in world coordinates. Disc is a vertical cylinder, yaw is a Y rotation
@@ -190,6 +200,8 @@ pub enum PartKind {
     Guide,
 }
 
+mod balloons;
+pub use balloons::BalloonState;
 mod bridge;
 pub use bridge::{BridgePhase, BridgeState};
 mod floor;
@@ -210,10 +222,12 @@ mod slalom;
 pub use slalom::SlalomState;
 mod stars;
 mod toss;
+mod tower;
 pub use session::{CourseCue, Session};
 pub use signal::SignalState;
 pub use stars::StarState;
 pub use toss::TossState;
+pub use tower::TowerState;
 
 pub const AXIS_RADIUS: f32 = 0.28;
 /// Spacing in metres between adjacent Symbol Floor tile centres.
@@ -252,6 +266,8 @@ pub struct Runner {
     toss: toss::Motion,
     slalom: slalom::Motion,
     keeper: keeper::Motion,
+    tower: tower::Motion,
+    balloons: balloons::Motion,
 }
 impl Runner {
     fn new(id: u8, ctx: Context) -> Self {
