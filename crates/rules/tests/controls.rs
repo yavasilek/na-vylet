@@ -129,6 +129,17 @@ impl Driver {
                     ..Input::default()
                 }
             }
+            RescueBoat => Input {
+                tile: Some((g.boat_state().unwrap().bunny * 100.).round() as u8),
+                ..Input::default()
+            },
+            IceCream => {
+                let s = g.cream_state().unwrap();
+                Input {
+                    tile: s.target.filter(|_| s.can_scoop),
+                    ..Input::default()
+                }
+            }
             FindPairs => {
                 let s = g.pairs_state().unwrap();
                 for (known, visible) in self.seen.iter_mut().zip(s.cards) {
@@ -389,7 +400,7 @@ fn checkpoint_rewind_discards_the_abandoned_ghost_segment() {
 }
 
 #[test]
-fn fourteen_arenas_are_playable_across_100_seeds() {
+fn sixteen_arenas_are_playable_across_100_seeds() {
     for seed in 0..100 {
         for arena in [
             ChaseMaze,
@@ -406,6 +417,8 @@ fn fourteen_arenas_are_playable_across_100_seeds() {
             FindPairs,
             FireCrew,
             IcePenguin,
+            RescueBoat,
+            IceCream,
         ] {
             for variant in 0..3 {
                 for difficulty in [Pro, Rookie] {

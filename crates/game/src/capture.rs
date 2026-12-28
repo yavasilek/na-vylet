@@ -46,6 +46,18 @@ pub fn add(app: &mut App) {
     }
 }
 
+fn fill_cone(session: &mut Session, count: usize) {
+    for _ in 0..120 {
+        let s = session.cream_state().unwrap();
+        if s.scoops == count {
+            return;
+        }
+        let tile = if s.can_scoop { s.target } else { None };
+        session.step(Input { tile, ..default() });
+    }
+    panic!("could not assemble the preview cone");
+}
+
 fn build_tower(session: &mut Session, levels: usize) {
     while session.tick < 2500 {
         let t = session.tower_state().unwrap();
@@ -180,6 +192,13 @@ fn record(
         "penguin",
         "penguin-strait",
         "penguin-help",
+        "boat",
+        "boat-wind",
+        "boat-parcel",
+        "cream",
+        "cream-three",
+        "cream-help",
+        "records-last",
     ];
     let end = if run.thumbs {
         Arena::ALL.len() as u32
@@ -275,6 +294,15 @@ fn record(
     if run.thumbs {
         if frame == 0 {
             g.session = Session::training(Arena::ALL[n as usize], Level::Rookie, 27, 0);
+            if g.session.arena == Arena::RescueBoat {
+                for _ in 0..15 {
+                    g.session.step(default());
+                }
+            }
+            if g.session.arena == Arena::IceCream {
+                g.session = Session::training(Arena::IceCream, Level::Rookie, 27, 2);
+                fill_cone(&mut g.session, 3);
+            }
             if g.session.arena == Arena::FireCrew {
                 g.session = Session::training(Arena::FireCrew, Level::Rookie, 27, 2);
                 let tile = g.session.fire_state().unwrap().target;
@@ -789,10 +817,50 @@ fn record(
                     }
                 }
             }
+            71..=73 => {
+                g.session = Session::training(
+                    Arena::RescueBoat,
+                    if n == 71 { Level::Rookie } else { Level::Pro },
+                    27,
+                    (n - 71) as u8,
+                );
+                g.session.set_assistance(n == 73);
+                g.ready();
+                if n != 71 {
+                    g.start();
+                    for _ in 0..47 {
+                        g.session.step(Input {
+                            tile: Some(30),
+                            ..default()
+                        });
+                    }
+                }
+            }
+            74..=76 => {
+                g.session = Session::training(
+                    Arena::IceCream,
+                    if n == 74 { Level::Rookie } else { Level::Pro },
+                    27,
+                    (n - 74) as u8,
+                );
+                g.session.set_assistance(n == 76);
+                g.ready();
+                if n != 74 {
+                    g.start();
+                    fill_cone(&mut g.session, (n - 74) as usize);
+                    for _ in 0..14 {
+                        g.session.step(default());
+                    }
+                }
+            }
+            77 => {
+                g.go(Screen::Records(Level::Rookie, false));
+                g.act(Act::Page(2));
+            }
             _ => {}
         }
     }
-    if (24..=70).contains(&n) {
+    if (24..=77).contains(&n) {
         // Cancel this frame's dt before the input system advances the clock.
         g.accumulator = -time.delta_secs_f64();
     }

@@ -9,6 +9,7 @@ mod records;
 mod rescue;
 mod space;
 mod sports;
+mod summer;
 mod tiles;
 use bevy::ui::widget::ImageNode;
 const NAVY: u32 = 0x161136;
@@ -32,6 +33,7 @@ enum Paint {
     Block(u32, f32, f32),
     Label(String, u32, f32, bool),
     Image(Arena),
+    Flavour(usize),
 }
 #[derive(Clone, PartialEq)]
 struct Layer {
@@ -44,6 +46,7 @@ pub struct Hud {
     font: Handle<Font>,
     heavy: Handle<Font>,
     images: Vec<Handle<Image>>,
+    flavours: [Handle<Image>; 4],
     regions: Vec<(Rect, Act)>,
     last: Vec<(Entity, Layer)>,
     pub max_scroll: f32,
@@ -58,10 +61,11 @@ impl Hud {
             .find_map(|(r, a)| if r.contains(p) { Some(*a) } else { None })
     }
 }
-pub fn setup(mut cmd: Commands, assets: Res<AssetServer>) {
+pub fn setup(mut cmd: Commands, assets: Res<AssetServer>, mut images: ResMut<Assets<Image>>) {
     cmd.insert_resource(Hud {
         font: assets.load("fonts/Exo2-ExtraBold.ttf"),
         heavy: assets.load("fonts/Exo2-BlackItalic.ttf"),
+        flavours: std::array::from_fn(|i| images.add(crate::world::flavour_image(i as u8))),
         images: Arena::ALL
             .iter()
             .map(|a| assets.load(format!("ui/{}.png", a.id())))
@@ -416,7 +420,7 @@ impl Canvas<'_> {
                 WHITE,
             );
             self.hits.push((card, Act::Go(Screen::Select(a))));
-            if matches!(a, Arena::FireCrew | Arena::IcePenguin) && !p.won(a) {
+            if matches!(a, Arena::RescueBoat | Arena::IceCream) && !p.won(a) {
                 let badge = rect(card.min.x + 42., card.max.y - 19., 66., 23.);
                 self.panel(badge, GOLD, 8.);
                 self.text(badge, "НОВОЕ", 13., NAVY);
@@ -492,6 +496,14 @@ impl Canvas<'_> {
             self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
         }
         let minimal = g.area.size.y < 550.;
+        if let Some(state) = s.boat_state() {
+            self.boat(state, ready);
+            return;
+        }
+        if let Some(state) = s.cream_state() {
+            self.cream(state);
+            return;
+        }
         if let Some(state) = s.fire_state() {
             self.fire(state, ready);
             return;
@@ -692,6 +704,8 @@ impl Canvas<'_> {
                     | Arena::FindPairs
                     | Arena::FireCrew
                     | Arena::IcePenguin
+                    | Arena::RescueBoat
+                    | Arena::IceCream
             )
         {
             let banner = rect(x, 64., 308., 62.);
@@ -704,6 +718,8 @@ impl Canvas<'_> {
                     Arena::FindPairs => "Все пары найдены!",
                     Arena::FireCrew => "Огонь потушен!",
                     Arena::IcePenguin => "Пингвин дома!",
+                    Arena::RescueBoat => "Все на борту!",
+                    Arena::IceCream => "Заказы готовы!",
                     _ => "Мягкая посадка!",
                 },
                 26.,
@@ -1175,6 +1191,10 @@ impl Canvas<'_> {
                         "Рыбки  {}/{}   •   Ходы  {}",
                         state.collected, state.total, state.moves
                     )
+                } else if lost && let Some(state) = s.boat_state() {
+                    format!("Спасено  {}/{}", state.saved, state.total)
+                } else if lost && let Some(state) = s.cream_state() {
+                    format!("Заказы  {}/{}", state.served, state.total)
                 } else if lost && let Some(state) = s.pairs_state() {
                     format!(
                         "Пары  {}/{}   •   Попытки  {}",
@@ -1477,6 +1497,9 @@ pub fn draw(mut cmd: Commands, mut hud: ResMut<Hud>, g: Res<Game>) {
                 cmd.spawn((node, tr, z, BackgroundColor(color(*rgb).with_alpha(*a))))
                     .id()
             }
+            Paint::Flavour(i) => cmd
+                .spawn((node, tr, z, ImageNode::new(hud.flavours[*i].clone())))
+                .id(),
             Paint::Image(a) => {
                 node.border_radius = BorderRadius::all(px(12. * scale));
                 cmd.spawn((node, tr, z, ImageNode::new(hud.images[*a as usize].clone())))
@@ -1525,6 +1548,7 @@ mod tests {
     mod rescue;
     mod space;
     mod sports;
+    mod summer;
     mod tournament;
     mod upgrade;
 
@@ -1545,6 +1569,7 @@ mod tests {
             font: default(),
             heavy: default(),
             images: vec![],
+            flavours: default(),
             regions: c
                 .hits
                 .into_iter()

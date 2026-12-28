@@ -21,6 +21,28 @@ impl Controller {
             return Input::default();
         }
         let imperfect = matches!(self, Self::Delayed);
+        if let Some(b) = s.boat_state() {
+            let interval = if imperfect { 65 } else { 12 };
+            if b.flying && s.tick.is_multiple_of(interval) {
+                return Input {
+                    tile: Some((b.bunny * 100.).round() as u8),
+                    ..Input::default()
+                };
+            }
+            return Input::default();
+        }
+        if let Some(c) = s.cream_state() {
+            let interval = if imperfect { 45 } else { 21 };
+            if c.can_scoop && s.tick.is_multiple_of(interval) {
+                let wrong = imperfect && (s.seed + u64::from(s.tick / interval)).is_multiple_of(6);
+                let flavour = (c.order[c.scoops] + u8::from(wrong)) % 4;
+                return Input {
+                    tile: Some(flavour),
+                    ..Input::default()
+                };
+            }
+            return Input::default();
+        }
         if let Some(f) = s.fire_state() {
             let pause = imperfect && s.tick % 80 < 34;
             return Input {
@@ -296,6 +318,14 @@ fn main() {
     simulate(ArenaId::IcePenguin);
     println!(
         "\nЭталон ищет маршрут по расположению льда, рыбок и домика каждые 17 тиков. Неточный контроллер решает раз в 77 тиков и на каждом шестом ходу по возможности выбирает другую сторону."
+    );
+    simulate(ArenaId::RescueBoat);
+    println!(
+        "\nОба контроллера направляют катер к видимому положению зайчонка. Эталон обновляет курс раз в 12 тиков, неточный контроллер раз в 65 тиков. Будущее место посадки контроллерам неизвестно."
+    );
+    simulate(ArenaId::IceCream);
+    println!(
+        "\nЭталон выбирает следующий вкус снизу вверх по образцу раз в 21 тик. Неточный контроллер выбирает раз в 45 тиков и каждый шестой раз нажимает на соседний вкус. Начальный сдвиг зависит от номера попытки."
     );
     println!(
         "\nВремя игрока фиксируется до ускоренного расчёта остальных участников. Прочерк означает отсутствие наблюдений. Эти данные характеризуют программные контроллеры. Для оценки сложности и удобства управления нужны игровые сеансы с людьми на телефоне."

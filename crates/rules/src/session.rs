@@ -31,6 +31,8 @@ enum Course {
     Pairs(pairs::Pairs),
     Fire(fire::Fire),
     Penguin(penguin::Penguin),
+    Boat(boat::Boat),
+    Cream(cream::Cream),
 }
 
 #[derive(Clone, Debug)]
@@ -132,6 +134,8 @@ impl Session {
             ArenaId::FindPairs => 901 + 2 * variant as u64,
             ArenaId::FireCrew => 1000 + 2 * variant as u64,
             ArenaId::IcePenguin => 1001 + 2 * variant as u64,
+            ArenaId::RescueBoat => 1100 + 2 * variant as u64,
+            ArenaId::IceCream => 1101 + 2 * variant as u64,
             _ => 78 + arena as u64 + 8 * variant as u64,
         };
         let round_seed = mix(seed, stream);
@@ -222,6 +226,8 @@ impl Session {
                 Course::Penguin(penguin::Penguin::new(ctx, &mut runners)),
                 ctx.choose(65, 55),
             ),
+            ArenaId::RescueBoat => (Course::Boat(boat::Boat::new(ctx, &mut runners)), 55),
+            ArenaId::IceCream => (Course::Cream(cream::Cream::new(ctx)), 55),
             ArenaId::PowerGrid => (
                 Course::Circuit(circuit::Circuit::new(ctx, &mut runners)),
                 ctx.choose(75, 65),
@@ -469,6 +475,16 @@ impl Session {
                     track.step(ctx, r, input);
                 }
             }
+            Course::Boat(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+            Course::Cream(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
             Course::Fire(track) => {
                 for r in self.runners.iter_mut().filter(|r| r.active()) {
                     track.step(ctx, r, input);
@@ -658,6 +674,18 @@ impl Session {
         };
         Some(t.state(self.ctx(), &self.runners[0]))
     }
+    pub fn boat_state(&self) -> Option<BoatState> {
+        let Course::Boat(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
+    pub fn cream_state(&self) -> Option<CreamState> {
+        let Course::Cream(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
     pub fn pairs_state(&self) -> Option<PairsState> {
         let Course::Pairs(t) = &self.course else {
             return None;
@@ -746,6 +774,8 @@ impl Session {
             Course::Pairs(t) => t.hint(ctx, r),
             Course::Fire(t) => t.hint(ctx, r),
             Course::Penguin(t) => t.hint(ctx, r),
+            Course::Boat(t) => t.hint(ctx, r),
+            Course::Cream(t) => t.hint(ctx, r),
         }
     }
     pub fn parts(&self) -> Vec<Part> {
@@ -778,6 +808,8 @@ impl Session {
             Course::Pairs(t) => t.parts(ctx, r, parts),
             Course::Fire(t) => t.parts(ctx, r, parts),
             Course::Penguin(t) => t.parts(ctx, r, parts),
+            Course::Boat(t) => t.parts(ctx, r, parts),
+            Course::Cream(t) => t.parts(ctx, r, parts),
         }
     }
 }

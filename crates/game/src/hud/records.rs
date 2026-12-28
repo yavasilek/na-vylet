@@ -21,12 +21,12 @@ impl Canvas<'_> {
         size.max(15. / display_scale)
     }
 
-    fn record_button(&mut self, bounds: Rect, name: &str, action: Act, fill: u32, k: f32) {
+    fn record_back(&mut self, bounds: Rect, k: f32) {
         let pressed = self
             .g
             .input
             .press
-            .is_some_and(|t| t.action == Some(action) && !t.moved);
+            .is_some_and(|t| t.action == Some(Act::Back) && !t.moved);
         let mid = bounds.center();
         let y = mid.y + if pressed { 2. } else { -1. };
         self.panel(
@@ -36,42 +36,24 @@ impl Canvas<'_> {
         );
         self.panel(
             rect(mid.x, y, bounds.width(), bounds.height()),
-            fill,
+            CARD,
             16. * k,
         );
         self.text(
             rect(mid.x, y, bounds.width() - 12., bounds.height() - 8.),
-            name,
+            "Назад",
             self.record_font(19. * k),
-            if fill == MINT { NAVY } else { WHITE },
+            WHITE,
         );
-        self.hits.push((bounds, action));
+        self.hits.push((bounds, Act::Back));
     }
 
     fn record_pages(&mut self, bounds: Rect, page: usize, total: usize, k: f32) {
         let pages = total.div_ceil(PER_PAGE);
-        let previous = page > 0;
-        let next = page + 1 < pages;
-        let middle = previous && next;
-        let width = bounds.width() / if middle { 3. } else { 2. };
-        let y = bounds.center().y;
-        let x = bounds.min.x + width * if previous { 1.5 } else { 0.5 };
-        let number = if middle {
-            format!("{} / {pages}", page + 1)
-        } else {
-            format!("Страница {} из {pages}", page + 1)
-        };
-        self.text(
-            rect(x, y, width - 6., 36. * k),
-            number,
-            self.record_font(18. * k),
-            WHITE,
-        );
-        for direction in [-1_i8, 1] {
-            if (direction < 0 && !previous) || (direction > 0 && !next) {
-                continue;
-            }
-            let destination = page.saturating_add_signed(direction as isize);
+        // Direct access to the newest scores. A fourth page would slide the
+        // window of three ranges rather than shrink the touch targets.
+        let start = page.saturating_sub(1).min(pages.saturating_sub(3));
+        let choices = (start..(start + 3).min(pages)).map(|destination| {
             let range = record_range(destination, total);
             let first = range.start + 1;
             let last = range.end;
@@ -80,38 +62,33 @@ impl Canvas<'_> {
             } else {
                 format!("{first}–{last}")
             };
-            let label = if middle {
-                label
-            } else if first == last {
-                format!("Арена {label}")
-            } else {
-                format!("Арены {label}")
-            };
-            let name = if direction < 0 {
-                format!("‹  {label}")
-            } else {
-                format!("{label}  ›")
-            };
-            let cx = bounds.center().x + f32::from(direction) * (bounds.width() - width) / 2.;
-            self.record_button(
-                rect(cx, y, width - 6., bounds.height()),
-                &name,
-                Act::Page(direction),
-                MINT,
-                k,
-            );
-        }
+            let delta = (destination as isize - page as isize) as i8;
+            (label, Act::Page(delta), destination == page)
+        });
+        self.record_tabs(bounds, k, choices);
     }
 
     fn record_filter(&mut self, row: Rect, choices: [(&str, Screen); 2]) {
-        let k = row.width() / self.w;
+        let screen = self.g.screen;
+        let tabs = choices
+            .into_iter()
+            .map(|(name, target)| (name.to_owned(), Act::Go(target), screen == target));
+        self.record_tabs(row, row.width() / self.w, tabs);
+    }
+
+    fn record_tabs(
+        &mut self,
+        row: Rect,
+        k: f32,
+        choices: impl ExactSizeIterator<Item = (String, Act, bool)>,
+    ) {
         self.panel(row, DARK, 17. * k);
-        let half = row.width() * 0.5;
-        for (i, (name, target)) in choices.into_iter().enumerate() {
-            let x = row.min.x + (i as f32 + 0.5) * half;
+        let width = row.width() / choices.len() as f32;
+        let edge = |i: usize| row.min.x + i as f32 * width;
+        for (i, (name, action, selected)) in choices.enumerate() {
+            let bounds = Rect::new(edge(i), row.min.y, edge(i + 1), row.max.y);
+            let x = bounds.center().x;
             let y = row.center().y;
-            let selected = self.g.screen == target;
-            let action = Act::Go(target);
             let pressed = self
                 .g
                 .input
@@ -125,12 +102,12 @@ impl Canvas<'_> {
                 CARD
             };
             self.panel(
-                rect(x, y, half - 8. * k, row.height() - 8. * k),
+                rect(x, y, width - 8. * k, row.height() - 8. * k),
                 fill,
                 14. * k,
             );
             if selected {
-                let check = x - half * 0.5 + 23. * k;
+                let check = bounds.min.x + 23. * k;
                 self.bar(
                     rect(check - 4. * k, y + 2. * k, 9. * k, 3.5 * k),
                     NAVY,
@@ -142,14 +119,14 @@ impl Canvas<'_> {
                 rect(
                     x + if selected { 9. * k } else { 0. },
                     y,
-                    half - 49. * k,
+                    width - 49. * k,
                     39. * k,
                 ),
                 name,
                 self.record_font(19. * k),
                 if selected { NAVY } else { WHITE },
             );
-            self.hits.push((rect(x, y, half, row.height()), action));
+            self.hits.push((bounds, action));
         }
     }
 
@@ -276,11 +253,22 @@ impl Canvas<'_> {
             .map(|&arena| slot.best_ticks(arena, level, help))
             .collect();
         let completed = scores.iter().flatten().count();
-        let rows = if wide { capacity.div_ceil(2) } else { capacity };
+        let full_rows = if wide { capacity.div_ceil(2) } else { capacity };
+        let split = visible.len() > full_rows;
+        let rows = visible.len().min(full_rows);
+        let last_pair = pages > 1 && visible.len() <= 2;
+        let score_width = if last_pair && wide {
+            column * 1.25
+        } else {
+            column
+        };
+        // Leave room for rounding the Russian title to whole device pixels.
+        let score_font = if last_pair { 21. } else { 18. };
         let footer = pager_height + if wide { 84. } else { 42. - 10. * compact };
         let table_top = top + if wide { 172. } else { 210. - 20. * compact };
         let row_space = bottom - footer - table_top;
-        let pitch = (row_space / rows as f32).min(56. * k);
+        let max_pitch = if last_pair { 80. } else { 56. };
+        let pitch = (row_space / rows as f32).min(max_pitch * k);
         // The ribbons are taller than the disc. Keep both inside the row.
         let medal_scale = k.min((pitch - 3. * k) / 32.);
         let start = table_top + (row_space - pitch * rows as f32) * 0.5;
@@ -304,7 +292,6 @@ impl Canvas<'_> {
                 SOFT,
             );
         }
-        let split = visible.len() > rows;
         let min_font = self.record_font(0.).min((pitch - 4. * k) * 0.86);
         for (i, index) in visible.enumerate() {
             let arena = Arena::ALL[index];
@@ -317,25 +304,30 @@ impl Canvas<'_> {
             } else {
                 x + offset
             };
-            let right = cx + column * 0.5 - 57. * k;
+            let right = cx + score_width * 0.5 - 57. * k;
             let y = start + (row as f32 + 0.5) * pitch;
             self.panel(
-                rect(cx, y, column, pitch - 3. * k),
+                rect(cx, y, score_width, pitch - 3. * k),
                 if row % 2 == 0 { CARD } else { 0x251c50 },
                 10. * k,
             );
-            self.medal(cx - column * 0.5 + 23. * k, y, score.is_some(), medal_scale);
+            self.medal(
+                cx - score_width * 0.5 + 23. * k,
+                y,
+                score.is_some(),
+                medal_scale,
+            );
             self.text(
-                rect(cx - 38. * k, y, column - 148. * k, pitch - 4. * k),
+                rect(cx - 38. * k, y, score_width - 148. * k, pitch - 4. * k),
                 arena.title(),
-                (18. * k).max(min_font),
+                (score_font * k).max(min_font),
                 WHITE,
             );
             if let Some(ticks) = score {
                 self.text(
                     rect(right, y, 106. * k, pitch - 4. * k),
                     record_time(ticks),
-                    (19. * k).max(min_font),
+                    ((score_font + 1.) * k).max(min_font),
                     GOLD,
                 );
             } else {
@@ -391,7 +383,7 @@ impl Canvas<'_> {
                 4. * k,
             );
         }
-        self.record_button(back, "Назад", Act::Back, CARD, k);
+        self.record_back(back, k);
     }
 }
 
@@ -416,22 +408,19 @@ mod tests {
             None,
         );
         game.area.size = Vec2::new(410., 744.);
-        game.store
-            .edit()
-            .best
-            .insert("lava_rise/pro/help".into(), 2197);
-        game.store
-            .edit()
-            .best
-            .insert("find_pairs/start/normal".into(), 1200);
-        game.store
-            .edit()
-            .best
-            .insert("fire_crew/pro/normal".into(), 1500);
-        game.store
-            .edit()
-            .best
-            .insert("ice_penguin/start/help".into(), 1800);
+        let records = [
+            (Arena::LavaRise, Level::Pro, true, 2197),
+            (Arena::FindPairs, Level::Rookie, false, 1200),
+            (Arena::FireCrew, Level::Pro, false, 1500),
+            (Arena::IcePenguin, Level::Rookie, true, 1800),
+            (Arena::RescueBoat, Level::Rookie, false, 960),
+            (Arena::IceCream, Level::Pro, true, 720),
+        ];
+        for (arena, level, help, ticks) in records {
+            let slot = game.store.edit();
+            slot.level = level;
+            slot.best.insert(slot.record_key(arena, help), ticks);
+        }
         let before = game.store.data.clone();
         for level in [Level::Rookie, Level::Pro] {
             for help in [false, true] {
@@ -446,30 +435,17 @@ mod tests {
                             .iter()
                             .any(|layer| matches!(&layer.paint, Paint::Label(s, ..) if s == label))
                     };
-                    let passed = level == Level::Pro && help;
-                    let pairs =
-                        level == Level::Rookie && !help && count() > Arena::FindPairs as usize;
-                    let fire = level == Level::Pro && !help && count() > Arena::FireCrew as usize;
-                    let ice =
-                        level == Level::Rookie && help && count() > Arena::IcePenguin as usize;
-                    assert_eq!(has("36,62 с"), passed && page == 0);
-                    assert_eq!(
-                        has("20,00 с"),
-                        pairs && visible.contains(&(Arena::FindPairs as usize))
-                    );
-                    assert_eq!(
-                        has("25,00 с"),
-                        fire && visible.contains(&(Arena::FireCrew as usize))
-                    );
-                    assert_eq!(
-                        has("30,00 с"),
-                        ice && visible.contains(&(Arena::IcePenguin as usize))
-                    );
-                    assert!(has(&format!(
-                        "Пройдено {} из {}",
-                        usize::from(passed || pairs || fire || ice),
-                        count()
-                    )));
+                    let mut passed = 0;
+                    for (arena, required, assisted, ticks) in records {
+                        let index = arena as usize;
+                        let selected = required == level && assisted == help && index < count();
+                        passed += usize::from(selected);
+                        assert_eq!(
+                            has(&record_time(ticks)),
+                            selected && visible.contains(&index)
+                        );
+                    }
+                    assert!(has(&format!("Пройдено {passed} из {}", count())));
                     for (i, arena) in Arena::ALL.into_iter().enumerate() {
                         assert_eq!(has(arena.title()), visible.contains(&i));
                     }
@@ -484,6 +460,7 @@ mod tests {
         assert_eq!(record_range(0, 20), 0..10);
         assert_eq!(record_range(1, 20), 10..20);
         assert_eq!(record_range(2, 21), 20..21);
+        assert_eq!(record_range(2, 22), 20..22);
         for total in 1_usize..=60 {
             let pages = total.div_ceil(PER_PAGE);
             let indices: Vec<_> = (0..pages)
@@ -622,13 +599,16 @@ mod tests {
                     label("Рекорд");
                 }
                 label("Назад");
-                if count() == 20 {
-                    label(&format!("Страница {} из 2", page + 1));
-                    label(if page == 0 {
-                        "Арены 11–20  ›"
-                    } else {
-                        "‹  Арены 1–10"
-                    });
+                if count() == 22 {
+                    for (i, title) in ["1–10", "11–20", "21–22"].into_iter().enumerate() {
+                        let tab = label(title);
+                        let delta = i as i8 - page as i8;
+                        assert!(
+                            canvas.hits.iter().any(|(r, a)| {
+                                *a == Act::Page(delta) && r.contains(tab.center())
+                            })
+                        );
+                    }
                     label("Награды профиля  3 из 4");
                 }
                 label(&format!("Пройдено {} из {}", count(), count()));
@@ -643,6 +623,7 @@ mod tests {
                 let mut positions = Vec::new();
                 let column_rows = count().min(PER_PAGE).div_ceil(2);
                 let split = canvas.wide && visible.len() > column_rows;
+                let short_page = page > 0 && visible.len() <= 2;
                 for (local, i) in visible.enumerate() {
                     let arena = Arena::ALL[i];
                     let name = label(arena.title());
@@ -665,7 +646,9 @@ mod tests {
                         let previous = label(Arena::ALL[i - 1].title());
                         let spacing = name.center().y - previous.center().y;
                         assert!(spacing >= 35., "{size:?} {spacing}");
-                        if size.y >= 984. {
+                        if short_page {
+                            assert!((spacing - 80.).abs() < 0.1);
+                        } else if size.y >= 984. {
                             assert!((spacing - 56.).abs() < 0.1);
                         }
                     }

@@ -6,7 +6,10 @@ fn new_cards_open_from_the_last_row_and_preserve_the_previous_pair() {
         return;
     }
     let (mut g, _dir) = isolated();
+    g.area.size = Vec2::new(410., 1000.);
     for arena in [
+        Arena::RescueBoat,
+        Arena::IceCream,
         Arena::FireCrew,
         Arena::IcePenguin,
         Arena::SeaTreasure,
@@ -18,8 +21,12 @@ fn new_cards_open_from_the_last_row_and_preserve_the_previous_pair() {
         Arena::IceSlalom,
         Arena::GoalKeeper,
     ] {
+        g.scroll = 0.;
         tap(&mut g, Act::NewMaps);
-        tap(&mut g, Act::Go(Screen::Select(arena)));
+        let open = Act::Go(Screen::Select(arena));
+        let at = center(&buttons(&g), open);
+        assert!(at.y > 0. && at.y < g.area.size.y);
+        tap(&mut g, open);
         assert_eq!(g.screen, Screen::Select(arena));
         tap(&mut g, Act::Train(arena, 2));
         assert_eq!(g.session.arena, arena);

@@ -193,6 +193,7 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         | Arena::FindPairs
                         | Arena::FireCrew
                         | Arena::IcePenguin
+                        | Arena::RescueBoat
                         | Arena::StopGo
                         | Arena::Pentasprint
                 );
@@ -201,6 +202,16 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     return;
                 }
                 if g.input.stick.is_some() && stick {
+                    return;
+                }
+                if arena == Arena::IceCream {
+                    // Only the four flavour buttons can start an order.
+                    return;
+                }
+                if arena == Arena::RescueBoat {
+                    g.start();
+                    g.input.stick = Some(t);
+                    steer_boat(g, local.x);
                     return;
                 }
                 if arena == Arena::IcePenguin {
@@ -309,7 +320,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 }
             }
             if let Some(t) = g.input.stick.filter(|t| t.id == id) {
-                if g.session.arena == Arena::FireCrew {
+                if g.session.arena == Arena::RescueBoat {
+                    steer_boat(g, local.x);
+                } else if g.session.arena == Arena::FireCrew {
                     aim_hose(g, local);
                 } else if g.session.arena == Arena::IcePenguin
                     && !t.moved
@@ -330,6 +343,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
         TouchPhase::Ended => {
             if let Some(t) = g.input.stick.filter(|t| t.id == id) {
                 g.input.stick = None;
+                if g.session.arena == Arena::RescueBoat {
+                    steer_boat(g, local.x);
+                }
                 if !t.moved
                     && let Some(p) = g.session.penguin_state()
                 {
@@ -387,6 +403,10 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
             g.pause_because(Some("Касание прервано"));
         }
     }
+}
+fn steer_boat(g: &mut Game, x: f32) {
+    let aim = floor::View::treasure(g.area).boat_target(x);
+    g.input.next.tile = Some(((aim + 1.) * 50.).round() as u8);
 }
 fn aim_hose(g: &mut Game, point: Vec2) {
     if g.screen == Screen::Ready
@@ -583,7 +603,18 @@ pub fn step(
                     .pairs_state()
                     .map(|b| (b.size, b.mask.trailing_zeros() as usize))
             });
-        if g.session.arena == Arena::IcePenguin {
+        if g.session.arena == Arena::IceCream {
+            if let Some(index) = [Digit1, Digit2, Digit3, Digit4]
+                .into_iter()
+                .position(|key| keys.just_pressed(key))
+            {
+                g.act(Act::Scoop(index as u8));
+            }
+        } else if g.session.arena == Arena::RescueBoat {
+            if x != 0. || keys.just_pressed(Space) {
+                g.start();
+            }
+        } else if g.session.arena == Arena::IcePenguin {
             if keys.any_just_pressed([KeyW, ArrowUp]) {
                 queue_slide(g, 0);
             } else if keys.any_just_pressed([KeyS, ArrowDown]) {
@@ -666,7 +697,12 @@ pub(super) fn advance(g: &mut Game, dt: f64) {
         while g.accumulator >= 1. / 60. && g.screen == Screen::Run {
             g.accumulator -= 1. / 60.;
             let mut input = g.input.take();
-            if let Some(f) = g.session.fire_state() {
+            if let Some(s) = g.session.boat_state() {
+                let dx = g.input.keys.x;
+                if dx != 0. && g.input.stick.is_none() && input.tile.is_none() {
+                    input.tile = Some((s.boat * 100. + dx * 2.).round().clamp(0., 100.) as u8);
+                }
+            } else if let Some(f) = g.session.fire_state() {
                 let tile = if let Some(t) = g.input.stick {
                     floor::View::treasure(g.area).pick_window(t.at, &f, g.session.assistance)
                 } else if g.input.space {

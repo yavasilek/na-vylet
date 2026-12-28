@@ -21,7 +21,7 @@ fn shortcut_opens_the_last_row_without_starting_a_race() {
             assert_eq!(g.screen, Screen::Home);
             assert_eq!(g.scroll, hud.max_scroll);
             let bottom = buttons(&g);
-            for arena in [Arena::FireCrew, Arena::IcePenguin] {
+            for arena in [Arena::RescueBoat, Arena::IceCream] {
                 let act = Act::Go(Screen::Select(arena));
                 let at = center(&bottom, act);
                 assert_eq!(bottom.hit(at), Some(act));
@@ -32,6 +32,36 @@ fn shortcut_opens_the_last_row_without_starting_a_race() {
             }
         }
     }
+}
+
+#[test]
+fn newest_records_are_one_tap_away_on_both_screen_orientations() {
+    if count() != Arena::ALL.len() {
+        return;
+    }
+    let (mut g, _dir) = isolated();
+    let before = g.store.data.clone();
+    for size in [Vec2::new(410., 744.), Vec2::new(790., 416.)] {
+        g.area.size = size;
+        g.go(Screen::Records(Level::Rookie, false));
+        let latest = center(&buttons(&g), Act::Page(2));
+        tap(&mut g, Act::Page(2));
+        assert_eq!(g.page, 2);
+        tap(&mut g, Act::Go(Screen::Records(Level::Pro, false)));
+        tap(&mut g, Act::Go(Screen::Records(Level::Pro, true)));
+        assert_eq!(g.page, 2);
+        let (canvas, _) = layout(&g);
+        for arena in [Arena::RescueBoat, Arena::IceCream] {
+            assert!(canvas.layers.iter().any(|layer| matches!(
+                &layer.paint, Paint::Label(text, ..) if text == arena.title()
+            )));
+        }
+        assert_eq!(center(&buttons(&g), Act::Page(0)), latest);
+        tap(&mut g, Act::Page(-2));
+        assert_eq!(g.page, 0);
+        tap(&mut g, Act::Back);
+    }
+    assert_eq!(g.store.data, before);
 }
 
 fn ski_at(g: &Game, x: f32) -> Vec2 {

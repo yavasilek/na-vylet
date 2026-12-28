@@ -8,6 +8,9 @@ use std::{
 };
 
 mod balloons;
+mod batch;
+mod cafe;
+pub(crate) use cafe::flavour_image;
 mod circuit;
 mod fire;
 mod keeper;
@@ -16,6 +19,7 @@ mod maze;
 mod motion;
 mod pairs;
 mod penguin;
+mod rescue;
 mod rivals;
 mod slalom;
 mod stars;
@@ -26,6 +30,7 @@ mod track;
 mod treasure;
 
 pub(super) use rivals::rival_color;
+pub(crate) const FLAVORS: [u32; 4] = [0xff629a, 0xffd831, 0x25deab, 0x8b61f9];
 
 const INK: u32 = 0x231640;
 const SHADOW: u32 = 0x100c38;
@@ -56,6 +61,11 @@ enum Shape {
     FireHouse,
     Flame,
     Card,
+    Bay,
+    Canopy,
+    Kiosk,
+    Waffle,
+    Scoop(u8),
 }
 use Shape::*;
 struct Item {
@@ -576,6 +586,13 @@ pub fn setup(
     mesh.insert(Card, meshes.add(pairs::card()));
     mesh.insert(Flame, meshes.add(fire::flame_mesh()));
     mesh.insert(FireHouse, meshes.add(fire::mesh()));
+    mesh.insert(Bay, meshes.add(rescue::bay()));
+    mesh.insert(Canopy, meshes.add(rescue::canopy()));
+    mesh.insert(Kiosk, meshes.add(cafe::kiosk()));
+    mesh.insert(Waffle, meshes.add(cafe::waffle()));
+    for flavor in 0..4 {
+        mesh.insert(Scoop(flavor), meshes.add(cafe::scoop(flavor)));
+    }
     mesh.insert(Sea, meshes.add(treasure::mesh()));
     mesh.insert(Space, meshes.add(lander::mesh()));
     mesh.insert(Elbow, meshes.add(circuit::elbow()));
@@ -662,6 +679,8 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
             ArenaId::IcePenguin => {
                 return Transform::from_xyz(0., 10.35, 4.55).looking_at(v(0., 0., 0.72), Vec3::Y);
             }
+            ArenaId::RescueBoat => return Transform::from_xyz(0., 4.04, 8.25),
+            ArenaId::IceCream => return Transform::from_xyz(0., 5.32, 7.24),
             ArenaId::SeaTreasure => {
                 let p = v(s.treasure_state().unwrap().magnet[0], 5.56, 0.);
                 return Transform::from_translation(p + v(0.3, 0.15, 6.1)).looking_at(p, Vec3::Y);
@@ -721,7 +740,7 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
         ArenaId::IcePenguin => {
             return super::floor::View::circuit(g.area, s.penguin_state().unwrap().size).camera;
         }
-        ArenaId::FireCrew | ArenaId::SeaTreasure => {
+        ArenaId::FireCrew | ArenaId::SeaTreasure | ArenaId::RescueBoat | ArenaId::IceCream => {
             return super::floor::View::treasure(g.area).camera;
         }
         ArenaId::BalloonPop => return super::floor::View::balloons(g.area).camera,
@@ -842,6 +861,8 @@ pub fn draw(
             | ArenaId::FindPairs
             | ArenaId::FireCrew
             | ArenaId::IcePenguin
+            | ArenaId::RescueBoat
+            | ArenaId::IceCream
     );
     let aspect = g.area.size.x / g.area.size.y.max(1.);
     let sun = if slot.calm { 0. } else { g.clock };
@@ -899,6 +920,8 @@ pub fn draw(
                 | ArenaId::FindPairs
                 | ArenaId::FireCrew
                 | ArenaId::IcePenguin
+                | ArenaId::RescueBoat
+                | ArenaId::IceCream
         );
     f.scene = g.scene;
     let (mut tr, mut projection, mut msaa) = cam.into_inner();
@@ -1037,6 +1060,12 @@ pub fn draw(
         } else if s.arena == ArenaId::IcePenguin {
             penguin::draw(&mut b, &g);
             &[][..]
+        } else if s.arena == ArenaId::RescueBoat {
+            rescue::draw(&mut b, &g);
+            &[][..]
+        } else if s.arena == ArenaId::IceCream {
+            cafe::draw(&mut b, &g);
+            &[][..]
         } else if s.arena == ArenaId::FindPairs {
             pairs::draw(&mut b, &g);
             &[][..]
@@ -1095,6 +1124,8 @@ pub fn draw(
                 | ArenaId::FindPairs
                 | ArenaId::FireCrew
                 | ArenaId::IcePenguin
+                | ArenaId::RescueBoat
+                | ArenaId::IceCream
         );
         if let Some(ghost) = &g.ghost
             && !individual

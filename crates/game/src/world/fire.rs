@@ -1,9 +1,7 @@
 //! Front-facing play windows at z = 0, with a separate depth layer for
 //! the water. All the fixed masonry and distant houses share one mesh.
-use super::{Brush, FRAC_PI_2, Game, ID, INK, MINT, Shape, WHITE, color};
-use bevy::{
-    asset::RenderAssetUsages, mesh::Indices, prelude::*, render::render_resource::PrimitiveTopology,
-};
+use super::{Brush, FRAC_PI_2, Game, ID, INK, MINT, Shape, WHITE, batch::Batch};
+use bevy::prelude::*;
 use rules::FireState;
 use std::f32::consts::TAU;
 
@@ -13,46 +11,6 @@ const NAVY: u32 = 0x172044;
 const STEEL: u32 = 0x8c9fc8;
 const GREEN: u32 = 0x48ffab;
 const TURRET: Vec3 = Vec3::new(-0.68, 1.16, 0.41);
-
-#[derive(Default)]
-struct Batch {
-    points: Vec<[f32; 3]>,
-    colors: Vec<[f32; 4]>,
-    indices: Vec<u32>,
-}
-
-impl Batch {
-    fn face(&mut self, points: [Vec3; 4], low: u32, high: u32) {
-        let base = self.points.len() as u32;
-        self.colors
-            .extend([low, low, high, high].map(|c| color(c).to_linear().to_f32_array()));
-        self.points.extend(points.map(|p| p.to_array()));
-        self.indices.extend([base, base + 1, base + 2]);
-        if points[2] != points[3] {
-            self.indices.extend([base, base + 2, base + 3]);
-        }
-    }
-
-    fn panel(&mut self, p: Vec3, w: f32, h: f32, low: u32, high: u32) {
-        let x = Vec3::X * (w * 0.5);
-        let y = Vec3::Y * (h * 0.5);
-        self.face([p - x - y, p + x - y, p + x + y, p - x + y], low, high);
-    }
-
-    fn finish(self) -> Mesh {
-        // Reuse the prewarmed vertex layout of the stadium and numbers.
-        // Adding unused UVs here creates a separate coloured PBR pipeline.
-        let normals = vec![[0., 0., 1.]; self.points.len()];
-        Mesh::new(
-            PrimitiveTopology::TriangleList,
-            RenderAssetUsages::default(),
-        )
-        .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, self.points)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_NORMAL, normals)
-        .with_inserted_attribute(Mesh::ATTRIBUTE_COLOR, self.colors)
-        .with_inserted_indices(Indices::U32(self.indices))
-    }
-}
 
 pub(super) fn mesh() -> Mesh {
     let mut b = Batch::default();
