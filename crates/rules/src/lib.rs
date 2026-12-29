@@ -92,11 +92,13 @@ pub enum ArenaId {
     IceCream,
     MiniGolf,
     TrafficJam,
+    FlowerTrail,
+    FruitRush,
 }
 
-pub const ARENAS: [ArenaId; 24] = ArenaId::ALL;
+pub const ARENAS: [ArenaId; 26] = ArenaId::ALL;
 impl ArenaId {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 26] = [
         Self::LavaRise,
         Self::MemoryBridge,
         Self::SweepFinal,
@@ -121,6 +123,8 @@ impl ArenaId {
         Self::IceCream,
         Self::MiniGolf,
         Self::TrafficJam,
+        Self::FlowerTrail,
+        Self::FruitRush,
     ];
     pub fn title(self) -> &'static str {
         [
@@ -148,6 +152,8 @@ impl ArenaId {
             "Кафе-мороженое",
             "Мини-гольф",
             "Час пик",
+            "Цветочная тропа",
+            "Фруктовый сад",
         ][self as usize]
     }
     pub fn id(self) -> &'static str {
@@ -176,6 +182,8 @@ impl ArenaId {
             "ice_cream",
             "mini_golf",
             "traffic_jam",
+            "flower_trail",
+            "fruit_rush",
         ][self as usize]
     }
     pub fn variants(self) -> [&'static str; 3] {
@@ -204,6 +212,8 @@ impl ArenaId {
             ["Два шарика", "Три шарика", "Ассорти"],
             ["Лужайка", "Бортик", "Зигзаг"],
             ["Улица", "Квартал", "Развязка"],
+            ["Лужайка", "Ручей", "Клумба"],
+            ["Яблоки", "Дуэты", "Шишки"],
         ][self as usize]
     }
 }
@@ -221,7 +231,8 @@ pub struct Input {
     /// Floor, card or circuit tile (row-major), balloon, star, or 8 for the star portal.
     /// Also a window (row-major) or penguin direction (clockwise from up).
     /// Boat destination in percent (0..=100) or selected flavour (0..=3).
-    /// For traffic this is the car's cell in row-major order.
+    /// Traffic or flower cell in row-major order. For the orchard,
+    /// a fruit index or 0x80 | a mask of the crossed fruit slots.
     pub tile: Option<u8>,
 }
 /// Box in world coordinates. Disc is a vertical cylinder, yaw is a Y rotation
@@ -263,6 +274,10 @@ mod golf;
 mod traffic;
 pub use golf::GolfState;
 pub use traffic::TrafficState;
+mod fruit;
+mod trail;
+pub use fruit::{Fruit, FruitState};
+pub use trail::TrailState;
 mod circuit;
 pub use circuit::CircuitState;
 mod lander;
@@ -352,6 +367,8 @@ pub struct Runner {
     cream: cream::Motion,
     golf: golf::Motion,
     traffic: traffic::Motion,
+    trail: trail::Motion,
+    fruit: fruit::Motion,
     treasure: treasure::Motion,
 }
 impl Runner {
@@ -373,6 +390,8 @@ impl Runner {
             .max(self.cream.served)
             .max(self.golf.completed)
             .max(self.traffic.cleared)
+            .max(self.trail.best)
+            .max(self.fruit.collected)
     }
     fn new(id: u8, ctx: Context) -> Self {
         Self {

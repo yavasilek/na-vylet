@@ -154,6 +154,17 @@ impl Driver {
                 tile: g.traffic_state().unwrap().target,
                 ..Input::default()
             },
+            FlowerTrail => Input {
+                tile: g.trail_state().unwrap().target,
+                ..Input::default()
+            },
+            FruitRush => {
+                let mask = g.fruit_state().unwrap().ripe_mask();
+                Input {
+                    tile: (mask != 0).then_some(0x80 | mask),
+                    ..Input::default()
+                }
+            }
             FindPairs => {
                 let s = g.pairs_state().unwrap();
                 for (known, visible) in self.seen.iter_mut().zip(s.cards) {
@@ -414,7 +425,7 @@ fn checkpoint_rewind_discards_the_abandoned_ghost_segment() {
 }
 
 #[test]
-fn eighteen_arenas_are_playable_across_100_seeds() {
+fn twenty_arenas_are_playable_across_100_seeds() {
     for seed in 0..100 {
         for arena in [
             ChaseMaze,
@@ -435,6 +446,8 @@ fn eighteen_arenas_are_playable_across_100_seeds() {
             IceCream,
             MiniGolf,
             TrafficJam,
+            FlowerTrail,
+            FruitRush,
         ] {
             for variant in 0..3 {
                 for difficulty in [Pro, Rookie] {

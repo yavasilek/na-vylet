@@ -35,6 +35,8 @@ enum Course {
     Cream(cream::Cream),
     Golf(golf::Golf),
     Traffic(traffic::Traffic),
+    Trail(trail::Trail),
+    Fruit(fruit::Orchard),
 }
 
 #[derive(Clone, Debug)]
@@ -140,6 +142,8 @@ impl Session {
             ArenaId::IceCream => 1101 + 2 * variant as u64,
             ArenaId::MiniGolf => 1200 + 2 * variant as u64,
             ArenaId::TrafficJam => 1201 + 2 * variant as u64,
+            ArenaId::FlowerTrail => 1300 + 2 * variant as u64,
+            ArenaId::FruitRush => 1301 + 2 * variant as u64,
             _ => 78 + arena as u64 + 8 * variant as u64,
         };
         let round_seed = mix(seed, stream);
@@ -240,6 +244,11 @@ impl Session {
                 Course::Traffic(traffic::Traffic::new(ctx, &mut runners)),
                 ctx.choose(60, 50),
             ),
+            ArenaId::FlowerTrail => (
+                Course::Trail(trail::Trail::new(ctx, &mut runners)),
+                ctx.choose(75, 65),
+            ),
+            ArenaId::FruitRush => (Course::Fruit(fruit::Orchard::new(ctx)), 50),
             ArenaId::PowerGrid => (
                 Course::Circuit(circuit::Circuit::new(ctx, &mut runners)),
                 ctx.choose(75, 65),
@@ -515,6 +524,16 @@ impl Session {
                     track.step(ctx, r, input);
                 }
             }
+            Course::Trail(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+            Course::Fruit(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
             Course::Fire(track) => {
                 for r in self.runners.iter_mut().filter(|r| r.active()) {
                     track.step(ctx, r, input);
@@ -728,6 +747,18 @@ impl Session {
         };
         Some(t.state(self.ctx(), &self.runners[0]))
     }
+    pub fn trail_state(&self) -> Option<TrailState> {
+        let Course::Trail(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
+    pub fn fruit_state(&self) -> Option<FruitState> {
+        let Course::Fruit(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
     pub fn pairs_state(&self) -> Option<PairsState> {
         let Course::Pairs(t) = &self.course else {
             return None;
@@ -820,6 +851,8 @@ impl Session {
             Course::Cream(t) => t.hint(ctx, r),
             Course::Golf(t) => t.hint(ctx, r),
             Course::Traffic(t) => t.hint(ctx, r),
+            Course::Trail(t) => t.hint(ctx, r),
+            Course::Fruit(t) => t.hint(ctx, r),
         }
     }
     pub fn parts(&self) -> Vec<Part> {
@@ -856,6 +889,8 @@ impl Session {
             Course::Cream(t) => t.parts(ctx, r, parts),
             Course::Golf(t) => t.parts(ctx, r, parts),
             Course::Traffic(t) => t.parts(ctx, r, parts),
+            Course::Trail(t) => t.parts(ctx, r, parts),
+            Course::Fruit(t) => t.parts(ctx, r, parts),
         }
     }
 }

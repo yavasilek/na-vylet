@@ -99,6 +99,22 @@ impl View {
             },
         )
     }
+    pub fn fruit(area: Area) -> Self {
+        Self::front(
+            area,
+            4.,
+            8.9,
+            9.4,
+            if area.size.x > area.size.y * 1.15 {
+                36.
+            } else {
+                32.
+            },
+        )
+    }
+    pub fn fruit_point(&self, at: Vec2) -> Vec2 {
+        (at - self.project([0.; 3])) * Vec2::new(1., -1.) / self.balloon_radius()
+    }
     pub fn treasure(area: Area) -> Self {
         Self::front(
             area,

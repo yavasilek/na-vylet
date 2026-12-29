@@ -3,6 +3,7 @@ mod bridge;
 mod carnival;
 mod challenges;
 mod coast;
+mod garden;
 mod park;
 mod penta;
 mod reaction;
@@ -421,7 +422,7 @@ impl Canvas<'_> {
                 WHITE,
             );
             self.hits.push((card, Act::Go(Screen::Select(a))));
-            if matches!(a, Arena::MiniGolf | Arena::TrafficJam) && !p.won(a) {
+            if matches!(a, Arena::FlowerTrail | Arena::FruitRush) && !p.won(a) {
                 let badge = rect(card.min.x + 42., card.max.y - 19., 66., 23.);
                 self.panel(badge, GOLD, 8.);
                 self.text(badge, "НОВОЕ", 13., NAVY);
@@ -497,6 +498,14 @@ impl Canvas<'_> {
             self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
         }
         let minimal = g.area.size.y < 550.;
+        if let Some(state) = s.trail_state() {
+            self.trail(state, ready);
+            return;
+        }
+        if let Some(state) = s.fruit_state() {
+            self.fruit(state, ready);
+            return;
+        }
         if let Some(state) = s.golf_state() {
             self.golf(state, ready);
             return;
@@ -717,6 +726,8 @@ impl Canvas<'_> {
                     | Arena::IceCream
                     | Arena::MiniGolf
                     | Arena::TrafficJam
+                    | Arena::FlowerTrail
+                    | Arena::FruitRush
             )
         {
             let banner = rect(x, 64., 308., 62.);
@@ -733,6 +744,8 @@ impl Canvas<'_> {
                     Arena::IceCream => "Заказы готовы!",
                     Arena::MiniGolf => "Все лунки пройдены!",
                     Arena::TrafficJam => "Парковка свободна!",
+                    Arena::FlowerTrail => "Полянка цветёт!",
+                    Arena::FruitRush => "Урожай собран!",
                     _ => "Мягкая посадка!",
                 },
                 26.,
@@ -1250,6 +1263,10 @@ impl Canvas<'_> {
                         "Рыбки  {}/{}   •   Ходы  {}",
                         state.collected, state.total, state.moves
                     )
+                } else if lost && let Some(state) = s.trail_state() {
+                    format!("Цветы  {}/{}", state.count, state.total)
+                } else if lost && let Some(state) = s.fruit_state() {
+                    format!("Фрукты  {}/{}", state.collected, state.total)
                 } else if lost && let Some(state) = s.golf_state() {
                     format!(
                         "Лунки  {}/{}   •   Удары  {}",
@@ -1610,6 +1627,7 @@ mod tests {
     mod carnival;
     mod challenges;
     mod coast;
+    mod garden;
     mod park;
     mod reaction;
     mod rescue;

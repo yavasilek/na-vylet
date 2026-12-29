@@ -253,9 +253,14 @@ impl Canvas<'_> {
             .map(|&arena| slot.best_ticks(arena, level, help))
             .collect();
         let completed = scores.iter().flatten().count();
-        let full_rows = if wide { capacity.div_ceil(2) } else { capacity };
-        let split = visible.len() > full_rows;
-        let rows = visible.len().min(full_rows);
+        // Balance partial pages, too. Six scores in landscape form two
+        // columns of three, with the same reading order as in portrait.
+        let split = wide && visible.len() > capacity.div_ceil(2);
+        let rows = if split {
+            visible.len().div_ceil(2)
+        } else {
+            visible.len()
+        };
         // A short final page can use one generous column, even in landscape.
         let short_page = pages > 1 && visible.len() <= PER_PAGE / 2;
         let score_width = if short_page && wide {
@@ -264,7 +269,13 @@ impl Canvas<'_> {
             column
         };
         // Leave room for rounding the Russian title to whole device pixels.
-        let score_font = if short_page { 21. } else { 18. };
+        let score_font = if short_page {
+            21.
+        } else if visible.len() < capacity {
+            20.
+        } else {
+            18.
+        };
         let footer = pager_height + if wide { 84. } else { 42. - 10. * compact };
         let table_top = top + if wide { 172. } else { 210. - 20. * compact };
         let row_space = bottom - footer - table_top;
@@ -418,6 +429,8 @@ mod tests {
             (Arena::IceCream, Level::Pro, true, 720),
             (Arena::MiniGolf, Level::Pro, false, 1080),
             (Arena::TrafficJam, Level::Rookie, true, 840),
+            (Arena::FlowerTrail, Level::Rookie, false, 1140),
+            (Arena::FruitRush, Level::Pro, true, 900),
         ];
         for (arena, level, help, ticks) in records {
             let slot = game.store.edit();
@@ -465,6 +478,7 @@ mod tests {
         assert_eq!(record_range(2, 21), 20..21);
         assert_eq!(record_range(2, 22), 20..22);
         assert_eq!(record_range(2, 24), 20..24);
+        assert_eq!(record_range(2, 26), 20..26);
         for total in 1_usize..=60 {
             let pages = total.div_ceil(PER_PAGE);
             let indices: Vec<_> = (0..pages)
@@ -603,8 +617,8 @@ mod tests {
                     label("Рекорд");
                 }
                 label("Назад");
-                if count() == 24 {
-                    for (i, title) in ["1–10", "11–20", "21–24"].into_iter().enumerate() {
+                if count() == 26 {
+                    for (i, title) in ["1–10", "11–20", "21–26"].into_iter().enumerate() {
                         let tab = label(title);
                         let delta = i as i8 - page as i8;
                         assert!(
@@ -625,8 +639,8 @@ mod tests {
                     .filter(|layer| matches!(layer.paint, Paint::Block(PINK, ..)));
                 let mut occupied = Vec::<Rect>::new();
                 let mut positions = Vec::new();
-                let column_rows = count().min(PER_PAGE).div_ceil(2);
-                let split = canvas.wide && visible.len() > column_rows;
+                let split = canvas.wide && visible.len() > count().min(PER_PAGE).div_ceil(2);
+                let column_rows = visible.len().div_ceil(2);
                 let short_page = page > 0 && visible.len() <= 4;
                 for (local, i) in visible.enumerate() {
                     let arena = Arena::ALL[i];

@@ -8,6 +8,8 @@ fn new_cards_open_from_the_last_row_and_preserve_the_previous_pair() {
     let (mut g, _dir) = isolated();
     g.area.size = Vec2::new(410., 1000.);
     for arena in [
+        Arena::FlowerTrail,
+        Arena::FruitRush,
         Arena::MiniGolf,
         Arena::TrafficJam,
         Arena::RescueBoat,
@@ -31,7 +33,7 @@ fn new_cards_open_from_the_last_row_and_preserve_the_previous_pair() {
             // Reach the older cards by dragging, without opening the card
             // under the first contact.
             let start = center(&bottom, Act::Go(Screen::Select(Arena::FireCrew)));
-            let end = start + Vec2::Y * 260.;
+            let end = start + Vec2::Y * 380.;
             pointer(&mut g, &bottom, 7, start, Started);
             pointer(&mut g, &bottom, 7, end, Moved);
             pointer(&mut g, &bottom, 7, end, Ended);

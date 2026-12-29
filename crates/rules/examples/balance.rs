@@ -21,6 +21,43 @@ impl Controller {
             return Input::default();
         }
         let imperfect = matches!(self, Self::Delayed);
+        if let Some(trail) = s.trail_state() {
+            let interval = if imperfect { 30 } else { 14 };
+            if s.tick.is_multiple_of(interval) {
+                let mut tile = trail.target;
+                if imperfect
+                    && trail.count > 1
+                    && (s.seed + u64::from(s.tick / interval)).is_multiple_of(7)
+                {
+                    tile = Some(trail.path[trail.count - 2]);
+                }
+                return Input {
+                    tile,
+                    ..Input::default()
+                };
+            }
+            return Input::default();
+        }
+        if let Some(orchard) = s.fruit_state() {
+            let interval = if imperfect { 44 } else { 28 };
+            let mask = orchard.ripe_mask();
+            if mask != 0 && s.tick.is_multiple_of(interval) {
+                let tile = if !imperfect {
+                    0x80 | mask
+                } else if (s.seed + u64::from(s.tick / interval)).is_multiple_of(5)
+                    && orchard.fruits[3].is_some_and(|f| !f.picked)
+                {
+                    3
+                } else {
+                    mask.trailing_zeros() as u8
+                };
+                return Input {
+                    tile: Some(tile),
+                    ..Input::default()
+                };
+            }
+            return Input::default();
+        }
         if let Some(golf) = s.golf_state() {
             let interval = if imperfect { 63 } else { 22 };
             if s.tick.is_multiple_of(interval)
@@ -367,6 +404,14 @@ fn main() {
     simulate(ArenaId::TrafficJam);
     println!(
         "\nЭталон выбирает машину со свободным выездом каждые 22 тика. Неточный контроллер действует каждые 44 тика и при каждом пятом выборе по возможности нажимает на заблокированную машину."
+    );
+    simulate(ArenaId::FlowerTrail);
+    println!(
+        "\nЭталон продолжает тропу по видимому расположению камней и цветов раз в 14 тиков. Неточный контроллер делает ход раз в 30 тиков и каждый седьмой ход по возможности отступает на одну клетку."
+    );
+    simulate(ArenaId::FruitRush);
+    println!(
+        "\nЭталон проводит пальцем через все видимые спелые плоды каждые 28 тиков. Неточный контроллер выбирает один плод каждые 44 тика и на каждой пятой попытке при наличии шишки задевает её."
     );
     println!(
         "\nВремя игрока фиксируется до ускоренного расчёта остальных участников. Прочерк означает отсутствие наблюдений. Эти данные характеризуют программные контроллеры. Для оценки сложности и удобства управления нужны игровые сеансы с людьми на телефоне."

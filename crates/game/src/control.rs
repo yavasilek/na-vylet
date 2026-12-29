@@ -86,6 +86,7 @@ pub struct Controls {
     // A golf shot is a destination in world space, independent of stick axes.
     shot: Option<[f32; 2]>,
     golf_cursor: Option<[f32; 2]>,
+    trace: std::collections::VecDeque<(f32, [f32; 2])>,
     pub press: Option<Touch>,
     pub next: Input,
     pub hint_until: f32,
@@ -144,7 +145,11 @@ fn start_only(g: &Game) -> bool {
     g.screen == Screen::Ready
         && matches!(
             g.session.arena,
-            Arena::RopeRun | Arena::BallToss | Arena::GoalKeeper | Arena::TowerStack
+            Arena::RopeRun
+                | Arena::BallToss
+                | Arena::GoalKeeper
+                | Arena::TowerStack
+                | Arena::FruitRush
         )
 }
 pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: TouchPhase) {
@@ -199,6 +204,8 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         | Arena::RescueBoat
                         | Arena::MiniGolf
                         | Arena::TrafficJam
+                        | Arena::FlowerTrail
+                        | Arena::FruitRush
                         | Arena::StopGo
                         | Arena::Pentasprint
                 );
@@ -207,6 +214,23 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     return;
                 }
                 if g.input.stick.is_some() && stick {
+                    return;
+                }
+                if let Some(state) = g.session.trail_state() {
+                    let view = floor::View::circuit(g.area, state.size);
+                    if let Some(i) = view.pick_circuit(local) {
+                        g.input.cursor = None;
+                        g.input.stick = Some(t);
+                        trail_step(g, &state, i);
+                    }
+                    return;
+                }
+                if arena == Arena::FruitRush {
+                    if g.screen == Screen::Run {
+                        g.input.trace.clear();
+                        g.input.stick = Some(t);
+                        fruit_stroke(g, local, local);
+                    }
                     return;
                 }
                 if arena == Arena::MiniGolf {
@@ -333,6 +357,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
             }
         }
         TouchPhase::Moved => {
+            if garden_move(g, id, local, false) {
+                return;
+            }
             if let Some(t) = g.input.stick.as_mut().filter(|t| t.id == id) {
                 t.at = local;
                 if g.session.arena == Arena::IceSlalom {
@@ -364,6 +391,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
             }
         }
         TouchPhase::Ended => {
+            if garden_move(g, id, local, true) {
+                return;
+            }
             if let Some(t) = g.input.stick.filter(|t| t.id == id) {
                 g.input.stick = None;
                 if g.session.arena == Arena::MiniGolf {
@@ -442,6 +472,98 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
         }
     }
 }
+fn trail_step(g: &mut Game, state: &rules::TrailState, i: u8) {
+    if !state.ready || g.input.tile_queue.len() >= 25 {
+        return;
+    }
+    let head = g
+        .input
+        .tile_queue
+        .back()
+        .copied()
+        .unwrap_or(state.path[state.count - 1]);
+    if head != i
+        && (g.screen == Screen::Run
+            || (state.rocks & (1 << i) == 0
+                && (head as usize / state.size == i as usize / state.size
+                    || head as usize % state.size == i as usize % state.size)))
+    {
+        g.start();
+        g.input.tile_queue.push_back(i);
+    }
+}
+
+// Sample an entire stroke between touch events, even if the frame spans
+// multiple fruit. A single tick can contain more than one short swipe.
+fn fruit_stroke(g: &mut Game, from: Vec2, to: Vec2) {
+    let Some(s) = g.session.fruit_state() else {
+        return;
+    };
+    let view = floor::View::fruit(g.area);
+    let a = view.fruit_point(from);
+    let b = view.fruit_point(to);
+    let delta = b - a;
+    if g.input.trace.len() >= 10 {
+        g.input.trace.pop_front();
+    }
+    g.input.trace.push_back((g.clock, b.to_array()));
+    let mut mask = 0_u8;
+    for (i, item) in s.fruits.iter().enumerate() {
+        let Some(fruit) = item else { continue };
+        if fruit.picked || fruit.y < 0. || fruit.y > 8. {
+            continue;
+        }
+        let center = Vec2::new(fruit.x, fruit.y);
+        let t = ((center - a).dot(delta) / delta.length_squared().max(1e-6)).clamp(0., 1.);
+        if (a + t * delta).distance_squared(center) <= fruit.radius * fruit.radius {
+            mask |= 1 << i;
+        }
+    }
+    if mask != 0 {
+        g.input.next.tile = Some(g.input.next.tile.unwrap_or(0x80) | mask);
+    }
+}
+
+pub(super) fn fruit_trace(g: &Game) -> impl Iterator<Item = [f32; 2]> + '_ {
+    g.input
+        .trace
+        .iter()
+        .filter(|(time, _)| g.clock - *time <= 0.13)
+        .map(|(_, p)| *p)
+}
+
+fn garden_move(g: &mut Game, id: u64, local: Vec2, ended: bool) -> bool {
+    let Some(t) = g.input.stick.filter(|t| t.id == id) else {
+        return false;
+    };
+    if let Some(state) = g.session.trail_state() {
+        let view = floor::View::circuit(g.area, state.size);
+        if let Some(i) = view.pick_circuit(local)
+            && view.pick_circuit(t.at) != Some(i)
+        {
+            // Wait for a deliberate crossing. A slight diagonal drift across
+            // the edge of a neighbouring flower must not undo a long path.
+            let step = view.cell(1).x - view.cell(0).x;
+            if !ended && (local - view.cell(i as usize)).abs().max_element() > step * 0.41 {
+                return true;
+            }
+            let planted = &state.path[..state.count];
+            let retrace = state.count > 1 && planted[state.count - 2] == i;
+            if retrace || !planted.contains(&i) {
+                trail_step(g, &state, i);
+            }
+        }
+    } else if g.session.arena == Arena::FruitRush {
+        if t.at != local {
+            fruit_stroke(g, t.at, local);
+        }
+    } else {
+        return false;
+    }
+    g.input.stick = (!ended).then_some(Touch { at: local, ..t });
+    true
+}
+
 fn golf_target(g: &Game, point: Vec2) -> Option<[f32; 2]> {
     let s = g.session.golf_state()?;
     if !s.can_shoot {
@@ -686,6 +808,11 @@ pub fn step(
             .map(|b| (b.size, b.start))
             .or_else(|| {
                 g.session
+                    .trail_state()
+                    .map(|s| (s.size, s.path[s.count - 1] as usize))
+            })
+            .or_else(|| {
+                g.session
                     .pairs_state()
                     .map(|b| (b.size, b.mask.trailing_zeros() as usize))
             });
@@ -713,6 +840,20 @@ pub fn step(
                 g.input.cursor = Some(row * n + col);
                 if keys.just_pressed(Space) {
                     dispatch(g, (row * n + col) as u8);
+                }
+            }
+        } else if let Some(s) = g.session.fruit_state() {
+            if g.screen == Screen::Ready && keys.just_pressed(Space) {
+                g.start();
+            } else if g.screen == Screen::Run {
+                for (i, k) in [Digit1, Digit2, Digit3, Digit4].into_iter().enumerate() {
+                    if keys.just_pressed(k)
+                        && let Some(f) = s.fruits[i]
+                        && !f.picked
+                    {
+                        let p = floor::View::fruit(g.area).project([f.x, f.y, 0.]);
+                        fruit_stroke(g, p, p);
+                    }
                 }
             }
         } else if g.session.arena == Arena::IceCream {
