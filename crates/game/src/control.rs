@@ -130,10 +130,12 @@ pub(super) fn ski_span(area: Area) -> f32 {
 fn ski_target(area: Area, x: f32) -> f32 {
     ((x - area.size.x * 0.5) / ski_span(area)).clamp(-1., 1.)
 }
-fn keeper_side(width: f32, x: f32) -> i8 {
-    let third = (width / 3.).min(150.);
-    let dx = x - width * 0.5;
-    if dx.abs() <= third * 0.5 {
+fn keeper_side(area: Area, x: f32) -> i8 {
+    let view = floor::View::keeper(area);
+    let center = view.project([0.; 3]).x;
+    let right = view.project([rules::KeeperState::zone_x(1), 0., 0.]).x;
+    let dx = x - center;
+    if dx.abs() <= (right - center) * 0.5 {
         0
     } else if dx < 0. {
         -1
@@ -310,7 +312,7 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     return;
                 }
                 if arena == Arena::GoalKeeper {
-                    g.act(Act::Guard(keeper_side(g.area.size.x, local.x)));
+                    g.act(Act::Guard(keeper_side(g.area, local.x)));
                     return;
                 }
                 if arena == Arena::MemoryBridge {
@@ -467,8 +469,14 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
             }
         }
         TouchPhase::Canceled => {
-            g.input = default();
-            g.pause_because(Some("Касание прервано"));
+            // A discarded second finger or an old Android contact must not
+            // interrupt another finger's live hold or cancel a committed tap.
+            if g.input.stick.is_some_and(|t| t.id == id) {
+                g.input = default();
+                g.pause_because(Some("Касание прервано"));
+            } else if g.input.press.is_some_and(|t| t.id == id) {
+                g.input.press = None;
+            }
         }
     }
 }
@@ -482,12 +490,7 @@ fn trail_step(g: &mut Game, state: &rules::TrailState, i: u8) {
         .back()
         .copied()
         .unwrap_or(state.path[state.count - 1]);
-    if head != i
-        && (g.screen == Screen::Run
-            || (state.rocks & (1 << i) == 0
-                && (head as usize / state.size == i as usize / state.size
-                    || head as usize % state.size == i as usize % state.size)))
-    {
+    if head != i && (g.screen == Screen::Run || state.can_visit(i)) {
         g.start();
         g.input.tile_queue.push_back(i);
     }
@@ -547,9 +550,7 @@ fn garden_move(g: &mut Game, id: u64, local: Vec2, ended: bool) -> bool {
             if !ended && (local - view.cell(i as usize)).abs().max_element() > step * 0.41 {
                 return true;
             }
-            let planted = &state.path[..state.count];
-            let retrace = state.count > 1 && planted[state.count - 2] == i;
-            if retrace || !planted.contains(&i) {
+            if state.can_drag(g.input.tile_queue.iter().copied(), i) {
                 trail_step(g, &state, i);
             }
         }
@@ -897,12 +898,16 @@ pub fn step(
                 let tile = row * n + col;
                 g.input.cursor = Some(tile);
                 if keys.just_pressed(Space) {
-                    g.start();
-                    if g.session
-                        .pairs_state()
-                        .is_none_or(|b| b.can_pick(tile as u8))
-                    {
-                        g.input.tile_queue.push_back(tile as u8);
+                    if let Some(trail) = g.session.trail_state() {
+                        trail_step(g, &trail, tile as u8);
+                    } else {
+                        g.start();
+                        if g.session
+                            .pairs_state()
+                            .is_none_or(|b| b.can_pick(tile as u8))
+                        {
+                            g.input.tile_queue.push_back(tile as u8);
+                        }
                     }
                 }
             }

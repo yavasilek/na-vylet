@@ -45,7 +45,7 @@ pub struct TreasureState {
     pub target: f32,
     pub radius: f32,
     pub on_target: bool,
-    /// The selected path while dragging, otherwise the recommended path.
+    /// The boat's actual path when steering or aligned, otherwise the recommended path.
     pub blocked: bool,
     pub chest: [f32; 3],
     pub magnet: [f32; 3],
@@ -160,6 +160,12 @@ impl Treasure {
         (ctx.choose(0.83, 0.64) + if ctx.help { 0.24 } else { 0. }) / REACH
     }
 
+    fn aligned(boat: f32, target: f32, radius: f32) -> bool {
+        // The guide's inclusive endpoints round once on the way to world
+        // coordinates and back to input units.
+        (boat - target).abs() <= radius + f32::EPSILON
+    }
+
     pub fn state(&self, ctx: Context, r: &Runner) -> TreasureState {
         let m = &r.treasure;
         let delivered = m.drop.is_some_and(|d| d.caught && d.age >= d.home());
@@ -167,19 +173,19 @@ impl Treasure {
         let boat = r.x / REACH;
         let radius = Self::radius(ctx);
         let can_aim = r.active() && m.drop.is_none();
-        let selected = if m.holding { boat } else { site.target };
+        let aligned = Self::aligned(boat, site.target, radius);
+        // Keyboard steering can stop before the cast. While within reach,
+        // the warning must still predict the drop from this position.
+        let selected = if m.holding || aligned {
+            boat
+        } else {
+            site.target
+        };
         let blocked = m.drop.map_or_else(
             || self.intercept(ctx, site, selected, m.clock).is_some(),
             |d| d.blocked,
         );
-        let aligned = (boat - site.target).abs() <= radius;
-        let on_target = can_aim
-            && aligned
-            && if m.holding {
-                !blocked
-            } else {
-                self.intercept(ctx, site, boat, m.clock).is_none()
-            };
+        let on_target = can_aim && aligned && !blocked;
         let mut state = TreasureState {
             collected: m.collected,
             total: self.total,
@@ -292,7 +298,7 @@ impl Treasure {
                 age: 0,
                 contact: stop.unwrap_or(site.ticks),
                 blocked: stop.is_some(),
-                caught: stop.is_none() && (boat - site.target).abs() <= Self::radius(ctx),
+                caught: stop.is_none() && Self::aligned(boat, site.target, Self::radius(ctx)),
             });
             m.waiting = 0;
         } else {
@@ -346,6 +352,61 @@ mod tests {
             x,
             tap: true,
             ..Input::default()
+        }
+    }
+
+    #[test]
+    fn both_edges_of_the_capture_band_count_for_preview_and_release() {
+        for variant in 0..3 {
+            for rookie in [true, false] {
+                for help in [true, false] {
+                    for seed in 0..32 {
+                        let mut ctx = mode(variant, rookie, seed);
+                        ctx.help = help;
+                        let mut r = Runner::new(PLAYER, ctx);
+                        let game = Treasure::new(ctx, std::slice::from_mut(&mut r));
+                        let s = game.state(ctx, &r);
+                        for side in [-1., 1.] {
+                            for offset in [0., 0.0001] {
+                                let mut trial = r.clone();
+                                let x = s.target + side * (s.radius + offset);
+                                game.step(
+                                    ctx,
+                                    &mut trial,
+                                    Input {
+                                        held: true,
+                                        x,
+                                        ..Input::default()
+                                    },
+                                );
+                                let preview = game.state(ctx, &trial);
+                                assert!(!preview.blocked);
+                                assert_eq!(preview.on_target, offset == 0., "{ctx:?} {x}");
+                                game.step(ctx, &mut trial, tap(x));
+                                assert_eq!(trial.treasure.drop.unwrap().caught, offset == 0.);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_aligned_boat_keeps_the_same_reef_prediction_after_steering_stops() {
+        let ctx = mode(2, false, 34);
+        let mut r = Runner::new(PLAYER, ctx);
+        let game = Treasure::new(ctx, std::slice::from_mut(&mut r));
+        let start = game.state(ctx, &r);
+        r.x = (start.target + 0.8 * start.radius) * REACH;
+        for time in 0..Treasure::period(ctx) {
+            r.treasure.clock = time;
+            let s = game.state(ctx, &r);
+            let mut trial = r.clone();
+            game.step(ctx, &mut trial, tap(s.boat));
+            let drop = trial.treasure.drop.unwrap();
+            assert_eq!(s.on_target, drop.caught);
+            assert_eq!(s.blocked, drop.blocked, "clock={time}");
         }
     }
 

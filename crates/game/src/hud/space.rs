@@ -91,10 +91,14 @@ impl Canvas<'_> {
         } else {
             (self.center, self.h - 68., 356.)
         };
-        let (main, sub) = if s.powered == n {
-            ("Осталась лампа", "Поверни выход")
+        let (main, sub) = if s.lit {
+            ("Есть свет!", "Лампа горит")
         } else if s.advice.is_some() {
             ("Следуй рамке", "Нажми на плитку")
+        } else if s.needs_reroute() {
+            ("Тупик", "Измени путь")
+        } else if s.powered == n {
+            ("Осталась лампа", "Поверни выход")
         } else if self.wide {
             ("Вращай плитки", "Зажги все клетки")
         } else if ready {

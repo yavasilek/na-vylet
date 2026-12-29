@@ -52,6 +52,7 @@ enum Shape {
     Orb,
     Drum,
     Track,
+    Gate(u8, u8),
     Arena,
     Rim,
     Number(u8),
@@ -107,6 +108,12 @@ struct Brush<'a> {
     items: &'a mut Vec<Item>,
     base: Vec3,
     q: Quat,
+}
+fn wall_behind_runner(wall: Part, focus: Vec3) -> bool {
+    let p = Vec3::from(wall.center);
+    p.z > focus.z + wall.size[2] * 0.5 + rules::AXIS_RADIUS
+        && p.z < focus.z + 5.
+        && (p.x - focus.x).abs() < wall.size[0] * 0.5 + 0.36
 }
 impl Brush<'_> {
     fn at(&mut self, base: Vec3, q: Quat) {
@@ -435,10 +442,7 @@ impl Brush<'_> {
                 }
             }
             Wall => {
-                if p.z > focus.z + 0.42
-                    && p.z < focus.z + 5.
-                    && (p.x - focus.x).abs() < s.x / 2. + 0.36
-                {
+                if wall_behind_runner(a, focus) {
                     return;
                 }
                 self.cube(zero, s, HOT);
@@ -817,10 +821,7 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
                 v(pos.x * 0.16, 0.6, pos.z - 5.1),
             )
         }
-        ArenaId::GoalKeeper => {
-            let zoom = (0.575 / aspect).max(if aspect > 1.1 { 0.8 } else { 1. });
-            (v(0., 6.4 * zoom, 9.6 * zoom), v(0., 0.52, -4.6))
-        }
+        ArenaId::GoalKeeper => return super::floor::View::keeper(g.area).camera,
         ArenaId::BallToss => {
             let look = v(0., 1., -3.5);
             let zoom = (0.64 / aspect).max(1.);
@@ -1138,7 +1139,22 @@ pub fn draw(
         } else {
             f.parts.as_slice()
         };
+        let mut gate_index = 0;
         for mut part in parts.iter().copied() {
+            if s.arena == ArenaId::LavaRise && part.kind == PartKind::Wall {
+                let shape = Gate(s.variant, gate_index);
+                gate_index += 1;
+                let p = Vec3::from(part.center);
+                if wall_behind_runner(part, pos) {
+                    continue;
+                }
+                f.mesh
+                    .entry(shape)
+                    .or_insert_with(|| meshes.add(stadium::barrier(s, part)));
+                b.at(p, ID);
+                b.shape(shape, Vec3::ZERO, ID, Vec3::ONE, 0);
+                continue;
+            }
             if let Some(board) = &floor
                 && tiles::draw(&mut b, board, &mut part)
             {
@@ -1493,6 +1509,51 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lava_panels_follow_the_lane_at_both_faces_and_stay_visible_during_contact() {
+        for variant in 0..3 {
+            let mut game =
+                rules::Session::training(ArenaId::LavaRise, rules::Difficulty::Pro, 41, variant);
+            let walls = |s: &rules::Session| {
+                s.parts()
+                    .into_iter()
+                    .filter(|p| p.kind == PartKind::Wall)
+                    .collect::<Vec<_>>()
+            };
+            let first = walls(&game);
+            assert!(!first.is_empty());
+            for wall in &first {
+                let mesh = stadium::barrier(&game, *wall);
+                let vertices = mesh
+                    .attribute(Mesh::ATTRIBUTE_POSITION)
+                    .unwrap()
+                    .as_float3()
+                    .unwrap();
+                let p = Vec3::from(wall.center);
+                let (cx, _) = game.track(-p.z);
+                for &vertex in &vertices[..24] {
+                    let point = p + Vec3::from(vertex);
+                    let (x, y) = game.track(-point.z);
+                    let d = point.x - x - (p.x - cx);
+                    assert!((d.abs() - wall.size[0] * 0.5).abs() < 1e-4);
+                    assert!(
+                        (point.y - y).abs() < 1e-4 || (point.y - y - wall.size[1]).abs() < 1e-4
+                    );
+                }
+                let clearance = wall.size[2] * 0.5 + rules::AXIS_RADIUS;
+                assert!(!wall_behind_runner(*wall, p - Vec3::Z * (clearance - 0.01)));
+                assert!(wall_behind_runner(*wall, p - Vec3::Z * (clearance + 0.01)));
+            }
+            for _ in 0..240 {
+                game.step(Default::default());
+                for (wall, reference) in walls(&game).iter().zip(&first) {
+                    assert_eq!(wall.size, reference.size);
+                    assert_eq!(wall.center[2], reference.center[2]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn interpolated_beam_stays_attached_to_pivot_in_both_directions() {

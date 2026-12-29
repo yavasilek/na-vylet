@@ -78,7 +78,7 @@ impl Canvas<'_> {
             self.button(rect(x, y + 24., w - 24., 62.), "Начать", Act::Jump, GOLD);
             return;
         }
-        let combo = format!("За раз  ×{}", s.combo);
+        let combo = format!("Серия  ×{}", s.combo);
         let (main, tint) = match s.feedback {
             n if n < 0 => ("Ещё раз!", GOLD),
             n if n > 0 && s.combo > 1 => (combo.as_str(), MINT),

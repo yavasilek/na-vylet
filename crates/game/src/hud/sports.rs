@@ -11,7 +11,7 @@ impl Canvas<'_> {
         let y = self.h - if self.wide { 48. } else { 84. };
         let rail = y + 15.;
         let width = half * 2. + 62.;
-        let in_lane = (s.x - s.target).abs() <= s.radius;
+        let in_lane = s.in_lane();
         let (text, tint) = match s.feedback {
             1 => ("Есть! Дальше", GREEN),
             -1 => ("Мимо! Впереди ещё ворота", MISS),

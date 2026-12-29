@@ -17,6 +17,69 @@ fn finished(g: &Game, total: usize) {
 }
 
 #[test]
+fn tapping_past_a_rock_keeps_the_clock_stopped() {
+    for level in [Level::Rookie, Level::Pro] {
+        let (mut g, _dir) = isolated();
+        g.store.edit().level = level;
+        g.timer = true;
+        g.train(Arena::FlowerTrail, 1, true);
+        let s = g.session.trail_state().unwrap();
+        let ui = buttons(&g);
+        let view = floor::View::circuit(g.area, s.size);
+        let home = s.path[0] as usize;
+        // In every rotation of layout 2 one neighbour is a rock, and
+        // the square two steps away in the same direction is empty.
+        let blocked = (0..s.size * s.size)
+            .find(|&i| {
+                (i.abs_diff(home) == 2 * s.size
+                    || (i.abs_diff(home) == 2 && i / s.size == home / s.size))
+                    && s.rocks & (1 << ((home + i) / 2)) != 0
+                    && s.rocks & (1 << i) == 0
+            })
+            .unwrap();
+        for phase in [Started, Ended] {
+            contact(&mut g, &ui, 1, view.cell(blocked), phase);
+        }
+        advance(&mut g, 0.5);
+        assert_eq!(g.screen, Screen::Ready);
+        assert_eq!(g.session.tick, 0);
+        assert_eq!(g.session.trail_state(), Some(s));
+        for phase in [Started, Ended] {
+            contact(&mut g, &ui, 2, view.cell(s.target.unwrap() as usize), phase);
+        }
+        advance(&mut g, 1. / 30.);
+        assert_eq!(g.screen, Screen::Run);
+        assert_eq!(g.session.trail_state().unwrap().count, 2);
+    }
+}
+
+#[test]
+fn reversing_a_drag_before_the_next_tick_still_returns_to_the_flower() {
+    for level in [Level::Rookie, Level::Pro] {
+        for variant in 0..3 {
+            let (mut g, _dir) = isolated();
+            g.store.edit().level = level;
+            g.train(Arena::FlowerTrail, variant, true);
+            let s = g.session.trail_state().unwrap();
+            let ui = buttons(&g);
+            let view = floor::View::circuit(g.area, s.size);
+            let home = view.cell(s.path[0] as usize);
+            let next = view.cell(s.target.unwrap() as usize);
+            contact(&mut g, &ui, 1, home, Started);
+            contact(&mut g, &ui, 1, next, Moved);
+            contact(&mut g, &ui, 1, home, Ended);
+            advance(&mut g, 1. / 60.);
+            assert_eq!(g.session.trail_state().unwrap().count, 2);
+            advance(&mut g, 1. / 60.);
+            let returned = g.session.trail_state().unwrap();
+            assert_eq!(returned.count, 1);
+            assert_eq!(returned.path, s.path);
+            assert_eq!(returned.target, s.target);
+        }
+    }
+}
+
+#[test]
 fn trace_every_garden_and_restore_after_rewind_and_pause() {
     for level in [Level::Rookie, Level::Pro] {
         for variant in 0..3 {
@@ -104,6 +167,46 @@ fn fruit_launches_require_fresh_contact_and_allow_fast_swipes() {
                 assert!(g.session.tick < 2400);
             }
             finished(&g, total);
+        }
+    }
+}
+
+#[test]
+fn fruit_taps_use_the_drawn_radius_with_and_without_help() {
+    for level in [Level::Rookie, Level::Pro] {
+        for variant in 0..3 {
+            for help in [false, true] {
+                let (mut g, _dir) = isolated();
+                let window = Window {
+                    resolution: WindowResolution::new(940, 484),
+                    ..default()
+                };
+                g.area = Area::fit(&window, [47, 0, 15, 0]);
+                g.store.edit().level = level;
+                g.help = help;
+                g.train(Arena::FruitRush, variant, true);
+                let ui = buttons(&g);
+                let start = center(&ui, Act::Jump);
+                contact(&mut g, &ui, 1, start, Started);
+                contact(&mut g, &ui, 1, start, Ended);
+                assert_eq!(g.screen, Screen::Run);
+                advance(&mut g, 0.35);
+                let ui = buttons(&g);
+                let v = floor::View::fruit(g.area);
+                let f = g.session.fruit_state().unwrap().fruits[0].unwrap();
+                assert_eq!(f.radius, if help { 0.73 } else { 0.64 });
+                // Stay on the outer side of the first lane, clear of all
+                // other fruit. Sample both sides of the rim in one frame.
+                for (factor, expected) in [(1.01, None), (0.99, Some(0x81))] {
+                    let x = f.x + f.x.signum() * f.radius * factor;
+                    let p = v.project([x, f.y, 0.]);
+                    contact(&mut g, &ui, 1, p, Started);
+                    contact(&mut g, &ui, 1, p, Ended);
+                    assert_eq!(g.input.next.tile, expected);
+                }
+                advance(&mut g, 1. / 60.);
+                assert_eq!(g.session.fruit_state().unwrap().collected, 1);
+            }
         }
     }
 }

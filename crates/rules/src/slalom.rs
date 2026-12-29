@@ -27,6 +27,17 @@ pub struct SlalomState {
     pub gates: [Option<[f32; 2]>; 4],
 }
 
+impl SlalomState {
+    pub fn in_lane(&self) -> bool {
+        clears_gate((self.x - self.target).abs(), self.radius)
+    }
+}
+
+fn clears_gate(error: f32, clearance: f32) -> bool {
+    // Both edges count, including the rounding error of (target ± radius).
+    error <= clearance + f32::EPSILON
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Motion {
     passed: usize,
@@ -180,8 +191,7 @@ impl Slalom {
         let error = (m.x - target).abs();
         let clearance = radius(ctx);
         m.start = ctx.tick;
-        // Both edges count, including the rounding error of (target ± radius).
-        if error <= clearance + f32::EPSILON {
+        if clears_gate(error, clearance) {
             m.passed += 1;
             m.feedback = 1;
             if m.passed == self.total {
@@ -416,6 +426,33 @@ mod tests {
                     let target = slope.state(ctx, &r).target;
                     take(&mut ctx, &slope, &mut r, target + sign * offset);
                     assert_eq!(r.slalom.passed, expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn slider_matches_gate_contact_at_both_edges() {
+        for rookie in [true, false] {
+            for variant in 0..3 {
+                for seed in 0..16 {
+                    let mut ctx = context(rookie, variant, seed);
+                    ctx.help = seed.is_multiple_of(2);
+                    let (slope, r) = player(ctx);
+                    let s = slope.state(ctx, &r);
+                    ctx.tick = r.slalom.arrival - 1;
+                    for side in [-1., 1.] {
+                        for delta in [0., 0.0001] {
+                            let mut trial = r.clone();
+                            trial.slalom.x = s.target + side * (s.radius + delta);
+                            trial.slalom.aim = trial.slalom.x;
+                            let shown = slope.state(ctx, &trial).in_lane();
+                            let mut now = ctx;
+                            tick(&mut now, &slope, &mut trial, None);
+                            assert_eq!(shown, delta == 0.);
+                            assert_eq!(shown, trial.slalom.passed == 1);
+                        }
+                    }
                 }
             }
         }

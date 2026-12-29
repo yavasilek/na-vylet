@@ -1,6 +1,8 @@
 use super::*;
 use std::sync::OnceLock;
 
+const GATE_TRAVEL: f32 = 0.54;
+
 #[derive(Debug, Deserialize)]
 pub(super) struct Config {
     tick_hz: u32,
@@ -185,7 +187,7 @@ impl Track {
             let mut b = *base;
             if self.gate {
                 let t = ((tick % 240 + i as u32 * 80) % 240) as f32 / 120.;
-                let offset = (smooth((t - 1.).abs()) - 0.5) * 0.54;
+                let offset = (smooth((t - 1.).abs()) - 0.5) * GATE_TRAVEL;
                 let edge = usize::from(b.safe_d_m > 0.);
                 b.blocked_d_m[edge] += offset;
                 b.safe_d_m += offset * 0.5;
@@ -429,13 +431,21 @@ impl Track {
     }
     pub fn parts(&self, ctx: Context, r: &Runner, out: &mut Vec<Part>) {
         let h = self.geom.barrier_height_m;
-        for b in self.barriers(ctx.tick) {
+        for (b, base) in self.barriers(ctx.tick).zip(&self.geom.barriers) {
             let (cx, y) = self.track(b.s_m);
-            let [a, end] = b.blocked_d_m;
+            // A sliding panel retracts over the edge of the track. Keep the
+            // open end on the collider and its physical width constant.
+            let width = base.blocked_d_m[1] - base.blocked_d_m[0]
+                + if self.gate { GATE_TRAVEL * 0.5 } else { 0. };
+            let center = if b.safe_d_m > 0. {
+                b.blocked_d_m[1] - width * 0.5
+            } else {
+                b.blocked_d_m[0] + width * 0.5
+            };
             out.push(Part::new(
                 PartKind::Wall,
-                [cx + (a + end) * 0.5, y + h * 0.5, -b.s_m],
-                [end - a, h, b.thickness_m],
+                [cx + center, y + h * 0.5, -b.s_m],
+                [width, h, b.thickness_m],
             ));
             out.push(Part::new(
                 PartKind::Guide,

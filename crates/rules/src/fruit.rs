@@ -263,10 +263,6 @@ impl Orchard {
                 m.collected += points;
                 m.feedback = 1;
                 r.s = m.collected as f32;
-                if m.collected == self.total {
-                    r.finish(ctx.tick, 1.);
-                    return;
-                }
             } else {
                 m.combo = 0;
                 m.misses += 1;
@@ -291,6 +287,11 @@ impl Orchard {
         }
         if !active {
             m.wait = GAP;
+            // Finish after closing the wave. The result keeps this frame,
+            // so an unpicked cone and intact fruit must not remain on it.
+            if m.collected == self.total {
+                r.finish(ctx.tick, 1.);
+            }
         }
     }
 
@@ -357,8 +358,18 @@ mod tests {
         wait(&mut g, 30);
         assert_eq!(hit(&mut g, 0x87).collected, 6);
         wait(&mut g, GAP + 30);
-        assert_eq!(hit(&mut g, 0x8f).collected, 9);
+        let end = hit(&mut g, 0x8f);
+        assert_eq!(end.collected, 9);
         assert_eq!(g.outcome, RoundOutcome::Completed);
+        assert!(
+            end.fruits[3].is_none(),
+            "the last cone must leave with its wave"
+        );
+        assert!(
+            end.fruits[..3]
+                .iter()
+                .all(|f| f.is_some_and(|f| f.picked && f.pop > 0.))
+        );
         let ghost = g.ghost().unwrap();
         assert_eq!(ghost.hits_at(g.tick - 1), 6);
         assert_eq!(ghost.hits_at(g.tick), 9);

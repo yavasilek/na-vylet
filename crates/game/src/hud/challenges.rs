@@ -36,7 +36,9 @@ impl Canvas<'_> {
             state.total,
             if open { GREEN } else { GOLD },
         );
-        let hint = if open {
+        let hint = if open && state.target.is_some() {
+            "Бежим к порталу"
+        } else if open {
             "Коснись портала"
         } else if state.target.is_some() {
             "Бежим к звезде"
@@ -91,7 +93,7 @@ impl Canvas<'_> {
         } else {
             WHITE
         };
-        let hint = if s.feedback != 0 || s.ball.is_some() {
+        let hint = if !s.can_throw {
             self.g.session.hint()
         } else {
             "Бросай в зелёной зоне".into()

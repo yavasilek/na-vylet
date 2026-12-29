@@ -425,30 +425,9 @@ fn checkpoint_rewind_discards_the_abandoned_ghost_segment() {
 }
 
 #[test]
-fn twenty_arenas_are_playable_across_100_seeds() {
+fn every_arena_is_playable_across_100_seeds() {
     for seed in 0..100 {
-        for arena in [
-            ChaseMaze,
-            SymbolFloor,
-            StarHunt,
-            BallToss,
-            IceSlalom,
-            GoalKeeper,
-            TowerStack,
-            BalloonPop,
-            MoonLanding,
-            PowerGrid,
-            SeaTreasure,
-            FindPairs,
-            FireCrew,
-            IcePenguin,
-            RescueBoat,
-            IceCream,
-            MiniGolf,
-            TrafficJam,
-            FlowerTrail,
-            FruitRush,
-        ] {
+        for arena in ARENAS {
             for variant in 0..3 {
                 for difficulty in [Pro, Rookie] {
                     let mut g = Session::training(arena, difficulty, seed, variant);

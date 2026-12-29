@@ -249,7 +249,7 @@ fn jelly(b: &mut Brush, p: [f32; 3], time: f32) {
 fn winch(b: &mut Brush, s: &TreasureState, help: bool, eco: bool) {
     let v = Vec3::new;
     b.at(Vec3::ZERO, ID);
-    let tone = if s.feedback < 0 || (s.holding && s.blocked) {
+    let tone = if s.feedback < 0 || (s.can_aim && s.blocked) {
         CORAL
     } else if s.on_target || s.carrying {
         GREEN

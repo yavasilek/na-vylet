@@ -181,7 +181,16 @@ impl Slot {
         let key = self.record_key(s.arena, s.assistance);
         let ticks = s.runners[0].finish_tick.unwrap_or(s.tick);
         if let Some(ghost) = s.ghost() {
-            let record = format!("{key}/{}", ghost.variant);
+            // Retain the legacy key in place. Only the second timer setting
+            // needs another entry, even on a profile from an earlier release.
+            let mut record = format!("{key}/{}", ghost.variant);
+            if self
+                .ghosts
+                .get(&record)
+                .is_some_and(|old| old.timer != ghost.timer)
+            {
+                record.push_str(if ghost.timer { "/timed" } else { "/untimed" });
+            }
             if self
                 .ghosts
                 .get(&record)

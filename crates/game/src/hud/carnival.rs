@@ -32,6 +32,7 @@ impl Canvas<'_> {
             1 => ("Есть этаж!", HIT),
             -1 => ("Ещё раз", RETRY),
             _ if s.dropping => ("Летит…", WHITE),
+            _ if !s.can_drop => ("Отпусти", GOLD),
             _ if s.perfect => ("Точно!", GOLD),
             _ if s.aligned => ("Сбросить", MINT),
             _ => ("Сбросить", CARD),

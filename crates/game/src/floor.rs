@@ -27,6 +27,23 @@ impl View {
     pub fn golf(area: Area) -> Self {
         Self::overhead(area, 0, 9.64)
     }
+    pub fn keeper(area: Area) -> Self {
+        let aspect = area.size.x / area.size.y;
+        let center = area.viewport.center();
+        let focal = area.viewport.height() * 0.5 / (fov(aspect) * 0.5).tan();
+        let zoom = (0.575 / aspect).max(if aspect > 1.1 { 0.8 } else { 1. });
+        let mut camera = Transform::from_xyz(0., 6.4 * zoom, 9.6 * zoom)
+            .looking_at(Vec3::new(0., 0.52, -4.6), Vec3::Y);
+        // Align the middle zone with the centre button even beside a cutout.
+        let depth = (camera.rotation.inverse() * camera.translation).z;
+        camera.translation.x += (center.x - area.size.x * 0.5) * depth / focal;
+        Self {
+            camera,
+            center,
+            focal,
+            size: 0,
+        }
+    }
     fn overhead(area: Area, size: usize, span: f32) -> Self {
         let Vec2 { x: w, y: h } = area.size;
         let wide = w > h * 1.15;

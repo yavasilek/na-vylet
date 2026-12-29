@@ -61,6 +61,45 @@ impl Batch {
         .with_inserted_indices(Indices::U32(self.ind))
     }
 }
+// Bend the panel in track coordinates, just as the runner's lane is
+// relative to the local centreline. Gates translate without changing shape.
+pub fn barrier(s: &Session, wall: rules::Part) -> Mesh {
+    let size = Vec3::from(wall.size);
+    let mut g = Batch::default();
+    g.block(Vec3::ZERO, Quat::IDENTITY, size, 0xee2483);
+    g.block(
+        Vec3::Y * (size.y * 0.45),
+        Quat::IDENTITY,
+        Vec3::new(size.x + 0.012, 0.085, size.z + 0.012),
+        0xff9eda,
+    );
+    for i in -1..=1 {
+        g.block(
+            Vec3::new(i as f32 * 0.42, 0., size.z * 0.51),
+            Quat::from_rotation_z(-0.4),
+            Vec3::new(0.173, size.y * 0.53, 0.03),
+            0x9d1768,
+        );
+    }
+    let at = -wall.center[2];
+    let (x, y) = s.track(at);
+    for p in &mut g.pos {
+        let (cx, h) = s.track(at - p[2]);
+        p[0] += cx - x;
+        p[1] += h - y;
+    }
+    let (faces, _) = g.pos.as_chunks::<4>();
+    let (surface_normals, _) = g.normals.as_chunks_mut::<4>();
+    for (face, normals) in faces.iter().zip(surface_normals) {
+        let p = Vec3::from(face[0]);
+        let n = (Vec3::from(face[1]) - p)
+            .cross(Vec3::from(face[2]) - p)
+            .normalize_or_zero();
+        normals.fill(n.to_array());
+    }
+    g.finish()
+}
+
 pub fn stadium(eco: bool) -> Mesh {
     let mut g = Batch::default();
     // Keep the horizon continuous as the camera climbs above the finish.

@@ -172,6 +172,24 @@ impl Maze {
             .min_by_key(|&i| self.to_exit[i])
             .unwrap()
     }
+    // Crossing a cell boundary does not mean the runner has cleared the
+    // corner post yet. Keep pointing down the old corridor until the entire
+    // capsule fits between the side walls of the next one.
+    fn align(&self, id: usize, r: &Runner) -> Option<(f32, f32)> {
+        if self.to_exit[id] == 0 {
+            return None;
+        }
+        let (x, s) = self.point(id);
+        let (next_x, _) = self.point(self.best(id));
+        let clearance = (CELL - WALL) * 0.5 - AXIS_RADIUS - SPEED * DT;
+        if next_x != x && (s - r.s).abs() > clearance {
+            Some((r.x, s))
+        } else if next_x == x && (x - r.x).abs() > clearance {
+            Some((x, r.s))
+        } else {
+            None
+        }
+    }
     fn wave(&self, ctx: Context) -> f32 {
         let wait = ctx.choose(6, 4) * HZ;
         if ctx.tick < wait {
@@ -298,8 +316,14 @@ impl Maze {
     }
     pub fn hint(&self, ctx: Context, r: &Runner) -> String {
         let id = self.index(r.x, r.s);
+        // The whole width of the finish strip counts. Aiming for its
+        // centre can alternate left and right just short of the line.
+        if self.to_exit[id] == 0 {
+            return "Выход впереди".into();
+        }
         let (x, s) = if ctx.rookie || ctx.help {
-            self.point(self.best(id))
+            self.align(id, r)
+                .unwrap_or_else(|| self.point(self.best(id)))
         } else {
             self.point(
                 *self
@@ -349,7 +373,11 @@ impl Maze {
         }
         if ctx.rookie || ctx.help {
             let mut id = self.index(r.x, r.s);
-            for _ in 0..3 {
+            let align = self.align(id, r);
+            if let Some((x, s)) = align {
+                out.push(Part::new(PartKind::Guide, [x, 0.1, -s], [0.55, 0.15, 0.55]));
+            }
+            for _ in usize::from(align.is_some())..3 {
                 if self.to_exit[id] == 0 {
                     break;
                 }
@@ -463,5 +491,39 @@ mod tests {
         maze.step(ctx, &mut player, Input::default());
         assert_eq!(safe, (player.x, player.s));
         assert_eq!(player.maze.velocity, (0., 0.));
+    }
+
+    #[test]
+    fn following_cardinal_hints_clears_corners_and_the_finish_strip() {
+        for level in [Difficulty::Rookie, Difficulty::Pro] {
+            for variant in 0..3 {
+                for seed in 0..100 {
+                    let mut run = Session::training(ArenaId::ChaseMaze, level, seed, variant);
+                    run.set_timer(true);
+                    run.set_assistance(level == Difficulty::Pro);
+                    run.runners[0].shields = 0;
+                    while run.outcome == RoundOutcome::Running {
+                        let (x, forward) = match run.hint().as_str() {
+                            "Выход впереди" => (0., 1.),
+                            "Выход позади" => (0., -1.),
+                            "Выход слева" => (-1., 0.),
+                            "Выход справа" => (1., 0.),
+                            other => panic!("Unexpected direction {other}"),
+                        };
+                        run.step(Input {
+                            x,
+                            forward,
+                            held: true,
+                            ..Input::default()
+                        });
+                    }
+                    assert_eq!(
+                        run.outcome,
+                        RoundOutcome::Completed,
+                        "{level:?} {variant} {seed}"
+                    );
+                }
+            }
+        }
     }
 }

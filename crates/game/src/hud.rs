@@ -1070,10 +1070,14 @@ impl Canvas<'_> {
                     .get(&key)
                     .map(|n| format!("Рекорд  {:.2} с", *n as f32 / 60.))
                     .unwrap_or_else(|| "Ещё нет рекорда".into());
-                if g.best_ghost(a).is_some() {
+                if let Some(ghost) = g.best_ghost(a) {
                     self.button(
                         rect(x, top + 252., w, 56.),
-                        format!("Призрак   •   {best}"),
+                        format!(
+                            "Призрак   •   {:.2} с",
+                            ghost.ticks as f32 / rules::HZ as f32
+                        )
+                        .replace('.', ","),
                         Act::Ghost(a),
                         CARD,
                     );
@@ -1391,24 +1395,35 @@ impl Canvas<'_> {
                             _ => "На зелёный держи палец",
                         }
                     } else if lost {
-                        [
-                            "Веди героя к жёлтым стрелкам",
-                            "Запомни светлую плиту",
-                            "Прыгай до касания балки",
-                            "На жёлтом отпускай палец",
-                            "Нажми по сигналу «Сейчас!»",
-                            "Ищи открытые проходы",
-                            "Замри на нужном знаке",
-                            "Смотри на следующий жест",
-                            "Собери звёзды и беги в портал",
-                            "Бросай, когда метка в зелёной зоне",
-                            "Веди белую метку между флажками",
-                            "Для каждого мяча выбери сторону",
-                            "Жди, пока блок встанет по центру",
-                            "Ищи на шаре знак с образца",
-                            "Зажми экран, чтобы затормозить",
-                            "Начни от батареи и зажги все плитки",
-                        ][s.arena as usize]
+                        // Keep this exhaustive so a new arena cannot ship without a loss screen.
+                        match s.arena {
+                            Arena::LavaRise => "Веди героя к жёлтым стрелкам",
+                            Arena::MemoryBridge => "Запомни светлую плиту",
+                            Arena::SweepFinal => "Прыгай до касания балки",
+                            Arena::StopGo => "На жёлтом отпускай палец",
+                            Arena::RopeRun => "Нажми по сигналу «Сейчас!»",
+                            Arena::ChaseMaze => "Ищи открытые проходы",
+                            Arena::SymbolFloor => "Замри на нужном знаке",
+                            Arena::Pentasprint => "Смотри на следующий жест",
+                            Arena::StarHunt => "Собери звёзды и беги в портал",
+                            Arena::BallToss => "Бросай, когда метка в зелёной зоне",
+                            Arena::IceSlalom => "Веди белую метку между флажками",
+                            Arena::GoalKeeper => "Для каждого мяча выбери сторону",
+                            Arena::TowerStack => "Жди, пока блок встанет по центру",
+                            Arena::BalloonPop => "Ищи на шаре знак с образца",
+                            Arena::MoonLanding => "Зажми экран, чтобы затормозить",
+                            Arena::PowerGrid => "Начни от батареи и зажги все плитки",
+                            Arena::SeaTreasure => "Отпусти палец над сундуком",
+                            Arena::FindPairs => "Запомни, где лежат одинаковые пары",
+                            Arena::FireCrew => "Держи струю на горящем окне",
+                            Arena::IcePenguin => "Собери рыбок и вернись к флажку",
+                            Arena::RescueBoat => "Подведи катер под парашют",
+                            Arena::IceCream => "Собирай заказ снизу вверх",
+                            Arena::MiniGolf => "Веди прицел от мяча к лунке",
+                            Arena::TrafficJam => "Выбери машину со свободным выездом",
+                            Arena::FlowerTrail => "Нажми на цветок, чтобы вернуться",
+                            Arena::FruitRush => "Собери несколько плодов за взмах",
+                        }
                     } else if s.outcome == Outcome::Champion && stage() >= 3 {
                         "Кубок добавлен в профиль"
                     } else {
@@ -1624,6 +1639,7 @@ mod tests {
     use super::*;
     use bevy::input::touch::TouchPhase::{Canceled, Ended, Moved, Started};
 
+    mod audit;
     mod carnival;
     mod challenges;
     mod coast;

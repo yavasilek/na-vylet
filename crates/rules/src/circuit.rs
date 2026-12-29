@@ -27,6 +27,15 @@ pub struct CircuitState {
     pub turn_age: u32,
 }
 
+impl CircuitState {
+    /// Full coverage can still end in a dead end away from the lamp.
+    pub fn needs_reroute(&self) -> bool {
+        !self.lit
+            && self.powered == self.size * self.size
+            && self.next_turn() != Some(self.end as u8)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub(super) struct Motion {
     pub(super) powered: usize,
@@ -279,6 +288,8 @@ impl Circuit {
             "Лампа горит!"
         } else if ctx.help {
             "Поверни плитку в рамке"
+        } else if r.circuit.powered == self.size * self.size && self.state(ctx, r).needs_reroute() {
+            "Измени путь к лампе"
         } else if r.circuit.powered == self.size * self.size {
             "Соедини выход с лампой"
         } else {
@@ -405,6 +416,39 @@ mod tests {
         assert_eq!(board.trace(&pipes), (0b100_100_111, false));
         pipes[0] = N | S;
         assert_eq!(board.trace(&pipes), (0, false));
+    }
+
+    #[test]
+    fn a_full_path_ending_away_from_the_lamp_requires_an_earlier_turn() {
+        let mut ctx = context(false, 2, 1);
+        // This orientation of the third Pro layout reaches the lamp cell
+        // (14) midway through its last row, then terminates at cell 6.
+        let board = Circuit {
+            size: 4,
+            start: 0,
+            end: 14,
+            entry: N,
+            exit: S,
+        };
+        let mut r = Runner::new(PLAYER, ctx);
+        let m = &mut r.circuit;
+        m.pipes = [3, 12, 6, 12, 6, 9, 5, 5, 5, 6, 12, 5, 3, 9, 3, 9];
+        (m.live, _) = board.trace(&m.pipes);
+        m.powered = m.live.count_ones() as usize;
+        let s = board.state(ctx, &r);
+        assert_eq!(s.powered, 16);
+        assert!(s.needs_reroute());
+        assert_eq!(board.hint(ctx, &r), "Измени путь к лампе");
+        ctx.help = true;
+        assert_eq!(board.state(ctx, &r).advice, Some(10));
+        for _ in 0..48 {
+            let Some(tile) = board.state(ctx, &r).advice else {
+                break;
+            };
+            tick(&mut ctx, &board, &mut r, Some(tile));
+        }
+        assert!(r.finished);
+        assert!(!board.state(ctx, &r).needs_reroute());
     }
 
     #[test]

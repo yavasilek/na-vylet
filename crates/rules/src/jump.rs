@@ -46,9 +46,10 @@ fn clearance(ctx: Context, r: &Runner, enter: f32, leave: f32) -> f32 {
     let sample = |fraction: f32| flight(elapsed - 1. + fraction.clamp(0., 1.));
     sample(enter).min(sample(leave))
 }
-pub(super) fn control(ctx: Context, r: &mut Runner, tap: bool, eta: f32) {
+pub(super) fn control(ctx: Context, r: &mut Runner, tap: bool, eta: f32) -> bool {
     let j = &mut r.jump;
-    if tap && ctx.tick + ctx.choose(9, 6) >= j.ready && j.deferred.is_none() {
+    let accepted = tap && ctx.tick + ctx.choose(9, 6) >= j.ready && j.deferred.is_none();
+    if accepted {
         j.queue = Some(ctx.tick + ctx.choose(9, 6));
     }
     if ctx.tick >= j.ready && j.queue.take().is_some_and(|until| until >= ctx.tick) {
@@ -67,6 +68,13 @@ pub(super) fn control(ctx: Context, r: &mut Runner, tap: bool, eta: f32) {
         j.deferred = None;
     }
     r.y = r.ground + j.start.map_or(0., |t| height(ctx.tick - t));
+    accepted
+}
+
+// Unlike a buffered tap, a "jump now" prompt promises a fresh take-off
+// on the next simulation step, including any normal rookie correction.
+pub(super) fn ready_at(r: &Runner, tick: u32) -> bool {
+    r.active() && tick >= r.jump.ready && r.jump.deferred.is_none() && r.jump.queue.is_none()
 }
 fn bot_jump(ctx: Context, r: &Runner, eta: f32, index: u32) -> bool {
     let error = if r.brain.wrong(index) {
@@ -320,17 +328,21 @@ impl Sweep {
         RoundOutcome::Running
     }
     pub(super) fn jump_now(&self, ctx: Context, r: &Runner) -> bool {
-        !(self.reversed && ctx.tick <= self.resume) && self.eta(ctx, r) <= ctx.choose(29., 23.)
+        // Input starts at ground level on the next tick. Even at the slowest
+        // sweep the soles clear the entire pass with eight ticks of lead.
+        // ETA includes the reversal pause. A runner close to the stopped
+        // beam may have to take off *before* it starts moving again.
+        ready_at(r, ctx.tick + 1) && (9.0..=ctx.choose(29., 23.)).contains(&self.eta(ctx, r))
     }
     pub fn hint(&self, ctx: Context, r: &Runner) -> String {
         if ctx.tick == 0 {
             return "Прыгай через балку".into();
         }
-        if self.reversed && ctx.tick <= self.resume {
-            return "Разворот!".into();
-        }
         if self.jump_now(ctx, r) {
             return "Прыгай!".into();
+        }
+        if self.reversed && ctx.tick <= self.resume {
+            return "Разворот!".into();
         }
         if self.eta(ctx, r) <= ctx.warning(ctx.choose(55, 39)) as f32 {
             return "Балка близко".into();
@@ -752,6 +764,86 @@ mod tests {
         }
         assert_eq!(r.jump.start, Some(97));
     }
+    #[test]
+    fn every_beam_prompt_takes_off_in_time_and_stops_after_one_tap() {
+        for rookie in [false, true] {
+            for variant in 0..3 {
+                for start in [200, 466, 1200] {
+                    let mut offered = 0;
+                    for half in 0..=64 {
+                        let mut ctx = Context {
+                            tick: start,
+                            ..context(rookie, variant)
+                        };
+                        let mut r = Runner::new(PLAYER, ctx);
+                        r.shields = 0;
+                        let mut beam = Sweep::new(ctx, std::slice::from_mut(&mut r));
+                        beam.reversed = variant == 1 && start > 960;
+                        beam.speed = beam.rotation(ctx) * if beam.reversed { -1. } else { 1. };
+                        beam.angle = r.jump.angle - half as f32 * 0.5 * beam.speed * DT;
+                        if !beam.jump_now(ctx, &r) {
+                            continue;
+                        }
+                        offered += 1;
+                        let mut qualified = Vec::new();
+                        for t in 1..=40 {
+                            ctx.tick += 1;
+                            beam.step(
+                                ctx,
+                                std::slice::from_mut(&mut r),
+                                Input {
+                                    tap: t == 1,
+                                    ..Input::default()
+                                },
+                                &mut qualified,
+                                true,
+                            );
+                            assert!(r.active(), "{rookie} {variant} {start} {half}");
+                            assert!(!beam.jump_now(ctx, &r));
+                        }
+                        assert_eq!(r.jump.passages, 1);
+                    }
+                    assert!(offered > 20);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn reversal_with_a_nearby_runner_warns_during_the_freeze() {
+        let mut ctx = Context {
+            tick: 970,
+            ..context(false, 1)
+        };
+        let mut player = Runner::new(PLAYER, ctx);
+        let mut beam = Sweep::new(ctx, std::slice::from_mut(&mut player));
+        // Four finalists, Pro speed. The beam has just cleared the last
+        // runner when it stops, leaving only four ticks once it restarts.
+        beam.angle = player.jump.angle + 9.25;
+        let mut jumped = false;
+        for _ in 0..80 {
+            let tap = beam.hint(ctx, &player) == "Прыгай!";
+            if tap {
+                assert!(!jumped && ctx.tick < beam.resume);
+                jumped = true;
+            }
+            ctx.tick += 1;
+            beam.step(
+                ctx,
+                std::slice::from_mut(&mut player),
+                Input {
+                    tap,
+                    ..Input::default()
+                },
+                &mut Vec::new(),
+                true,
+            );
+            assert!(player.active());
+        }
+        assert!(jumped);
+        assert_eq!(player.jump.passages, 1);
+    }
+
     #[test]
     fn rounded_beam_clears_the_edges_of_a_jump_but_still_hits_low_feet() {
         // Old box test failed these take-offs and landings. At 8 ticks

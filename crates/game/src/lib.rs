@@ -454,7 +454,11 @@ impl Game {
                 false,
             ),
             Act::Practice | Act::StartHelp => {
-                self.timer = self.store.slot().level == Level::Pro;
+                self.timer = if self.session.kind == Kind::Training {
+                    self.session.timer_enabled()
+                } else {
+                    self.store.slot().level == Level::Pro
+                };
                 self.help = action == Act::StartHelp;
                 self.train(self.session.arena, self.session.variant, true);
             }

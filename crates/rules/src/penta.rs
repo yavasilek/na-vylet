@@ -168,6 +168,7 @@ impl Penta {
             && armed
             && !m.jumping
             && !m.checked
+            && jump::ready_at(r, ctx.tick + 1)
             && Self::jump_window(ctx, eta);
         let side = match stage {
             Stage::Wall => self.wall,
@@ -283,8 +284,7 @@ impl Penta {
                 } else {
                     fresh_tap
                 };
-                jump::control(ctx, r, tap, eta);
-                if tap && Self::jump_window(ctx, eta) {
+                if jump::control(ctx, r, tap, eta) && Self::jump_window(ctx, eta) {
                     r.penta.jumping = true;
                 }
             }
@@ -570,6 +570,40 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn ignored_tap_during_recovery_does_not_consume_the_next_jump_prompt() {
+        for rookie in [false, true] {
+            let mut ctx = context(rookie, 0);
+            let track = Penta::new(ctx, &mut []);
+            let mut r = Runner::new(PLAYER, ctx);
+            r.shields = 0;
+            enter(&track, &mut r, Stage::Rope, 0);
+            r.s += MARK - ctx.choose(65., 64.) * SPEED * DT;
+            let mut prompted = false;
+            for tick in 1..=80 {
+                ctx.tick = tick - 1;
+                let shown = track.state(ctx, &r);
+                let ignored = tick == ctx.choose(35, 41);
+                if ignored {
+                    assert!(!shown.jump_now);
+                }
+                if shown.jump_now {
+                    assert!(!prompted);
+                    prompted = true;
+                }
+                let input = if tick == 1 || ignored || shown.jump_now {
+                    tap(0)
+                } else {
+                    Input::default()
+                };
+                ctx.tick = tick;
+                track.step(ctx, &mut r, input);
+                assert!(r.active());
+            }
+            assert!(prompted);
         }
     }
 

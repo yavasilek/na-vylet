@@ -223,10 +223,11 @@ fn load(b: &mut Brush, s: &TowerState, pendulum: bool) {
                 INK,
             );
         }
-        // Projection on the supporting roof and a plumb line from the cargo.
+        // The allowed centre range extends past the physical roof on Rookie
+        // and with assistance. Match the same limits as the HUD.
         b.cube(
             v(s.target, s.top + 0.036, s.z),
-            v(s.width, 0.069, DEPTH + 0.045),
+            v(2. * s.radius, 0.069, DEPTH + 0.045),
             if s.aligned { GREEN } else { MINT },
         );
         b.cube(

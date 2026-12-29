@@ -52,6 +52,41 @@ fn bit(i: u8) -> u32 {
     1 << i
 }
 
+impl TrailState {
+    fn preview(&self) -> Motion {
+        Motion {
+            path: self.path,
+            count: self.count,
+            used: self.path[..self.count]
+                .iter()
+                .fold(0, |used, &i| used | bit(i)),
+            ..Motion::default()
+        }
+    }
+
+    /// A blocked first drag must not start the timer.
+    pub fn can_visit(&self, i: u8) -> bool {
+        self.ready && self.preview().visit(self.size, !self.rocks, i)
+    }
+
+    /// A drag may turn back one flower at a time. Replay pending samples
+    /// first so the same stroke works above and below the simulation rate.
+    /// Empty cells, including blocked steps, still get normal feedback.
+    pub fn can_drag(&self, queued: impl IntoIterator<Item = u8>, i: u8) -> bool {
+        if !self.ready || i as usize >= self.size * self.size {
+            return false;
+        }
+        let mut m = self.preview();
+        for cell in queued {
+            m.visit(self.size, !self.rocks, cell);
+            if m.count == self.total {
+                return false;
+            }
+        }
+        m.used & bit(i) == 0 || (m.count > 1 && m.path[m.count - 2] == i)
+    }
+}
+
 fn pop(mask: &mut u32) -> u8 {
     let i = mask.trailing_zeros() as u8;
     *mask &= *mask - 1;
@@ -201,32 +236,42 @@ impl Trail {
     }
 
     fn visit(&self, m: &mut Motion, i: u8) -> bool {
-        if i as usize >= self.size * self.size || self.free & bit(i) == 0 {
+        m.visit(self.size, self.free, i)
+    }
+}
+
+impl Motion {
+    fn visit(&mut self, size: usize, free: u32, i: u8) -> bool {
+        if self.count == 0
+            || self.path[self.count - 1] == i
+            || i as usize >= size * size
+            || free & bit(i) == 0
+        {
             return false;
         }
-        if m.used & bit(i) != 0 {
-            while m.path[m.count - 1] != i {
-                m.count -= 1;
-                m.used &= !bit(m.path[m.count]);
-                m.path[m.count] = 0;
+        if self.used & bit(i) != 0 {
+            while self.path[self.count - 1] != i {
+                self.count -= 1;
+                self.used &= !bit(self.path[self.count]);
+                self.path[self.count] = 0;
             }
             return true;
         }
-        let head = m.path[m.count - 1] as usize;
+        let head = self.path[self.count - 1] as usize;
         let dest = i as usize;
-        let stride = if head / self.size == dest / self.size {
+        let stride = if head / size == dest / size {
             1
-        } else if head % self.size == dest % self.size {
-            self.size
+        } else if head % size == dest % size {
+            size
         } else {
             return false;
         };
         // Stage the whole segment. A blocked drag never leaves a partial
         // move in the visible path, even across several skipped input frames.
         let mut cursor = head;
-        let mut end = m.count;
-        let mut used = m.used;
-        let mut path = m.path;
+        let mut end = self.count;
+        let mut used = self.used;
+        let mut path = self.path;
         while cursor != dest {
             if dest > head {
                 cursor += stride;
@@ -234,20 +279,22 @@ impl Trail {
                 cursor -= stride;
             }
             let slot = bit(cursor as u8);
-            if (self.free & !used) & slot == 0 {
+            if (free & !used) & slot == 0 {
                 return false;
             }
             path[end] = cursor as u8;
             used |= slot;
             end += 1;
         }
-        m.path = path;
-        m.count = end;
-        m.used = used;
-        m.best = m.best.max(m.count);
+        self.path = path;
+        self.count = end;
+        self.used = used;
+        self.best = self.best.max(self.count);
         true
     }
+}
 
+impl Trail {
     pub fn step(&self, ctx: Context, r: &mut Runner, input: Input) {
         if !r.active() {
             return;
@@ -362,6 +409,45 @@ mod tests {
             tile: Some(i),
             ..Input::default()
         });
+    }
+
+    #[test]
+    fn first_move_prediction_matches_every_destination_even_across_rocks() {
+        for level in [Difficulty::Rookie, Difficulty::Pro] {
+            for variant in 0..3 {
+                for seed in 0..12 {
+                    let g = Session::training(ArenaId::FlowerTrail, level, seed, variant);
+                    let s = g.trail_state().unwrap();
+                    for i in 0..=(s.size * s.size) as u8 {
+                        let mut trial = g.clone();
+                        tap(&mut trial, i);
+                        assert_eq!(s.can_visit(i), trial.trail_state().unwrap().count > 1);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pending_drag_replays_skipped_flowers_and_preserves_long_paths() {
+        let (board, m) = original(0);
+        let s = TrailState {
+            size: board.size,
+            path: m.path,
+            total: board.total,
+            count: m.count,
+            rocks: !board.free,
+            target: m.target,
+            ready: true,
+            feedback: 0,
+        };
+        assert!(s.can_drag([1], 0));
+        assert!(s.can_drag([3], 2));
+        assert!(!s.can_drag([3], 0));
+        assert!(s.can_drag([3, 2, 1], 0));
+        assert!(!s.can_drag([3, 7, 14], 1));
+        assert!(s.can_drag([3, 7, 14], 3));
+        assert!(!s.can_drag([], 255));
     }
 
     #[test]

@@ -171,6 +171,46 @@ fn three_slalom_runs_on_each_level_through_slider_hits() {
 }
 
 #[test]
+fn keeper_arrows_and_inner_pad_edges_select_the_lane_shown_on_the_pitch() {
+    for (w, h, insets) in [
+        (940, 484, [0; 4]),
+        (940, 484, [47, 0, 15, 0]),
+        (720, 1600, [0, 45, 0, 30]),
+        (1280, 800, [670, 0, 0, 0]),
+    ] {
+        let window = Window {
+            resolution: WindowResolution::new(w, h),
+            ..default()
+        };
+        let (mut g, _dir) = isolated();
+        g.area = Area::fit(&window, insets);
+        g.train(Arena::GoalKeeper, 1, false);
+        g.start();
+        let view = floor::View::keeper(g.area);
+        for side in [-1, 0, 1] {
+            let x = rules::KeeperState::zone_x(side);
+            for spot in [[x, 0.038, -1.08], [x - side as f32 * 0.64, 0., 0.]] {
+                let p = g.area.origin + view.project(spot) * g.area.scale;
+                let ui = buttons(&g);
+                pointer(&mut g, &ui, 5, p, Started);
+                pointer(&mut g, &ui, 5, p, Ended);
+                advance(&mut g, 0.05);
+                assert_eq!(
+                    g.session.keeper_state().unwrap().choice,
+                    Some(side),
+                    "{w}×{h}, {spot:?}"
+                );
+                // Ensure the next contact cannot pass on a stale choice.
+                let other = if side == 0 { 1 } else { 0 };
+                g.act(Act::Guard(other));
+                advance(&mut g, 0.05);
+                assert_eq!(g.session.keeper_state().unwrap().choice, Some(other));
+            }
+        }
+    }
+}
+
+#[test]
 fn keeper_allows_corrections_and_records_the_save_on_contact() {
     for level in [Level::Rookie, Level::Pro] {
         for v in 0..3 {

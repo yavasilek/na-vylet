@@ -33,9 +33,36 @@ fn star_taps_walk_collect_unlock_and_finish_only_through_the_portal() {
         assert_eq!(g.screen, Screen::Run);
         assert_eq!(g.session.star_state().unwrap().collected, initial.total);
         press(&mut g, view.project(initial.portal));
+        advance(&mut g, 0.05);
+        assert!(layout(&g).0.layers.iter().any(|layer| matches!(
+            &layer.paint, Paint::Label(text, ..) if text == "Бежим к порталу"
+        )));
         advance(&mut g, 3.);
         assert_eq!(g.session.outcome, Outcome::Completed);
         assert!(g.store.slot().won(Arena::StarHunt));
+    }
+}
+
+#[test]
+fn a_held_throw_or_drop_requests_release_before_the_next_attempt() {
+    for arena in [Arena::BallToss, Arena::TowerStack] {
+        for variant in 0..3 {
+            let (mut g, _dir) = isolated();
+            g.train(arena, variant, false);
+            g.start();
+            for tick in 0..120 {
+                g.session.step(rules::Input {
+                    held: true,
+                    tap: tick == 0,
+                    ..default()
+                });
+            }
+            assert!(layout(&g).0.layers.iter().any(|layer| matches!(
+                &layer.paint, Paint::Label(text, ..) if text.starts_with("Отпусти")
+            )));
+            g.session.step(default());
+            assert!(buttons(&g).regions.iter().any(|(_, act)| *act == Act::Jump));
+        }
     }
 }
 
