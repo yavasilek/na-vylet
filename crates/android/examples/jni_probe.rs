@@ -26,6 +26,16 @@ fn exercise_worker() {
         "../../../update/fixtures/release.example.json"
     ))
     .unwrap();
+    let operation = u64::MAX;
+    let total = manifest.size_bytes;
+    android.download_progress(operation, 0, total);
+    android.download_progress(operation, total / 2, total);
+    android.notification_settings();
+    // A retry after a network interruption retains its operation ID.
+    android.download_progress(operation, 0, total);
+    android.download_finished(operation - 1);
+    android.download_progress(operation, total, total);
+    android.download_finished(operation);
     android.install(path, &manifest, u64::MAX).unwrap();
     assert_eq!(android.status().unwrap(), InstallStatus::Pending);
     assert_eq!(

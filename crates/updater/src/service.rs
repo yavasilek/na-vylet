@@ -1,16 +1,19 @@
 use crate::network::{
-    Clock, Https, INVALID, Network, OFFLINE, STORAGE, SystemClock, Transport, origin,
+    Asset, Clock, Https, INVALID, Network, OFFLINE, STORAGE, SystemClock, TEMPORARY, Transport,
+    origin,
 };
-use crate::storage::{Check, Incomplete, Offer, RESERVE, Ready, Store, verify_file};
+use crate::storage::{Check, Incomplete, Offer, RESERVE, Ready, Stage, Store, verify_file};
 use crate::{Decision, Device, InstallStatus, Manifest, Platform, lower_hex};
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 use tokio::sync::Notify;
 
 pub(crate) const CANCELLED: &str = "Операция отменена";
 const SPACE: &str = "Недостаточно места для загрузки и установки";
 const DEV: &str = "Тестовая сборка не устанавливает обновления основного канала";
+const RETRIES: u32 = 3;
 
 pub(crate) enum Job {
     Refresh { after_settings: bool },
@@ -25,6 +28,7 @@ pub(crate) enum State {
     Idle,
     Checking,
     Offer(Arc<Offer>),
+    Paused(Arc<Offer>, u64),
     Downloading(u64, u64),
     Verifying,
     Ready(Arc<Ready>),
@@ -137,7 +141,14 @@ impl Service {
         let ready = store
             .load_ready(self.origin, self.clock.now())
             .filter(|r| r.offer.eligible(&device, self.package, self.pin));
-        store.cleanup(ready.as_ref().map(|r| r.operation));
+        let partial = cached
+            .as_ref()
+            .filter(|c| ready.is_none() && c.offer.eligible(&device, self.package, self.pin))
+            .and_then(|c| store.load_partial(self.origin, &c.offer, self.clock.now()));
+        store.cleanup_except(
+            ready.as_ref().map(|r| r.operation),
+            partial.as_ref().map(|p| p.operation),
+        );
         if self.disabled || device.installed.debuggable || self.package != device.installed.package
         {
             return Ok(State::Message(DEV.into()));
@@ -148,6 +159,9 @@ impl Service {
                     return Ok(State::Access(Arc::new(payload)));
                 }
                 return Ok(State::Ready(Arc::new(payload)));
+            }
+            if let (Some(check), Some(saved)) = (cached, partial) {
+                return Ok(State::Paused(Arc::new(check.offer), saved.bytes));
             }
             return Ok(State::Idle);
         }
@@ -161,6 +175,7 @@ impl Service {
                 Ok(State::Access(r))
             }
             Job::Check | Job::Download(_) => {
+                let download = matches!(job, Job::Download(_));
                 let network = Network {
                     transport: self.transport.as_ref(),
                     clock: self.clock.as_ref(),
@@ -187,6 +202,17 @@ impl Service {
                 });
                 // Системный резолвер может ещё завершать уже отменённое разрешение имени.
                 runtime.shutdown_background();
+                // Отмена через select! возможна ещё до открытия сохранённого файла.
+                if download && signal.cancel.requested() {
+                    store.cleanup(None);
+                    return Err(CANCELLED.into());
+                }
+                if download
+                    && result.as_ref().is_err_and(|error| error != SPACE)
+                    && self.blocked_until.load(Ordering::Relaxed) <= self.clock.now()
+                {
+                    store.cleanup(None);
+                }
                 result
             }
             Job::Refresh { .. } => unreachable!(),
@@ -226,6 +252,12 @@ impl Service {
             device.installed.version_name.clone(),
             Some(check.at),
         ));
+        if let Some(saved) = store.load_partial(self.origin, &check.offer, check.at)
+            && decision == Decision::OfferDownload
+        {
+            return Ok(State::Paused(Arc::new(check.offer), saved.bytes));
+        }
+        store.discard_partial();
         match decision {
             Decision::NoUpdate => Ok(State::Message(
                 if check.offer.manifest.version_code < device.installed.version_code {
@@ -246,6 +278,83 @@ impl Service {
         }
     }
 
+    async fn transfer(
+        &self,
+        network: &Network<'_>,
+        signal: &Signal,
+        asset: &Asset,
+        stage: &mut Stage<'_>,
+    ) -> Result<(), String> {
+        let progress = |bytes| {
+            signal.send(Event::Progress(bytes, asset.size));
+            self.platform
+                .download_progress(signal.id, bytes, asset.size);
+        };
+        let mut last = stage.bytes();
+        signal.cancel.check()?;
+        if last > 0 {
+            progress(last);
+        }
+        let mut retries = 0;
+        loop {
+            signal.cancel.check()?;
+            let result: Result<(), String> = async {
+                let mut response = network.apk_response(asset, stage.bytes()).await?;
+                let mut restart = response.status == 200 && stage.bytes() > 0;
+                while let Some(chunk) = response.body.next().await? {
+                    signal.cancel.check()?;
+                    if chunk.is_empty() {
+                        continue;
+                    }
+                    if restart {
+                        // Если соединение прервалось ещё до первого байта ответа
+                        // 200, предыдущий префикс остаётся пригодным.
+                        stage.restart()?;
+                        last = 0;
+                        progress(last);
+                        restart = false;
+                    }
+                    stage.append(&chunk)?;
+                    let done = stage.bytes();
+                    if done >= last + 256 * 1024 || done == asset.size {
+                        last = done;
+                        progress(done);
+                    }
+                }
+                if stage.bytes() != asset.size {
+                    // Обрыв ответа с объявленной длиной reqwest возвращает
+                    // ошибкой. Чистый EOF у короткого тела — нарушение протокола.
+                    return Err(INVALID.into());
+                }
+                Ok(())
+            }
+            .await;
+            match result {
+                Err(error)
+                    if matches!(error.as_str(), OFFLINE | TEMPORARY)
+                        && stage.bytes() < asset.size =>
+                {
+                    stage.checkpoint()?;
+                    if last != stage.bytes() {
+                        last = stage.bytes();
+                        progress(last);
+                    }
+                    if retries == RETRIES {
+                        return Err(error);
+                    }
+                    let base = if cfg!(test) {
+                        Duration::from_millis(2)
+                    } else {
+                        Duration::from_secs(1)
+                    };
+                    tokio::time::sleep(base * (1 << retries)).await;
+                    retries += 1;
+                }
+                other => return other,
+            }
+        }
+    }
+
     async fn download(
         &self,
         device: &Device,
@@ -258,32 +367,36 @@ impl Service {
             return Err(INVALID.into());
         }
         let size = offer.manifest.size_bytes;
-        if device.free_bytes < 2 * size + RESERVE {
+        let now = self.clock.now();
+        let partial = store.load_partial(self.origin, &offer, now);
+        let bytes = partial.as_ref().map_or(0, |p| p.bytes);
+        if device.free_bytes < 2 * size + RESERVE - bytes {
             return Err(SPACE.into());
         }
-        store.cleanup(None);
-        let mut pending = Incomplete(store.part(signal.id));
-        let mut file = OpenOptions::new()
-            .create_new(true)
-            .write(true)
-            .open(&pending.0)
-            .map_err(|_| STORAGE)?;
-        let mut last = 0;
-        let hash = network
-            .apk(&offer.selected.apk, &mut file, |bytes| {
-                if bytes >= last + 256 * 1024 || bytes == size {
-                    last = bytes;
-                    signal.send(Event::Progress(bytes, size));
+        let retained = partial.as_ref().map(|p| p.operation);
+        store.cleanup_except(None, retained);
+        let mut pending = Incomplete(store.part(retained.unwrap_or(signal.id)));
+        let mut stage = store.stage(self.origin, &offer, signal.id, now, partial)?;
+        if let Err(error) = self
+            .transfer(network, signal, &offer.selected.apk, &mut stage)
+            .await
+        {
+            signal.cancel.check()?;
+            let blocked = self.blocked_until.load(Ordering::Relaxed) > self.clock.now();
+            if (1..size).contains(&stage.bytes())
+                && (matches!(error.as_str(), OFFLINE | TEMPORARY) || blocked)
+            {
+                stage.checkpoint()?;
+                pending.0.clear();
+                if !blocked {
+                    return Ok(State::Paused(offer, stage.bytes()));
                 }
-            })
-            .await?;
+            }
+            return Err(error);
+        }
         signal.send(Event::Verifying);
         signal.cancel.check()?;
-        if hash != offer.manifest.sha256 {
-            return Err(INVALID.into());
-        }
-        file.sync_all().map_err(|_| STORAGE)?;
-        drop(file);
+        stage.finish()?;
         let apk = store.apk(signal.id);
         fs::rename(&pending.0, &apk).map_err(|_| STORAGE)?;
         pending.0 = apk;
@@ -297,6 +410,7 @@ impl Service {
         };
         store.save_ready(&ready)?;
         pending.0.clear();
+        store.cleanup(Some(signal.id));
         Ok(State::Ready(Arc::new(ready)))
     }
 

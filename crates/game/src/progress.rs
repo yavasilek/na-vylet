@@ -45,7 +45,7 @@ pub enum SoundMode {
 }
 
 // Both profile schemas use ArenaId as an array index. New arenas go at the end.
-const PREVIOUS_ARENA_COUNTS: &[usize] = &[8, 10, 12, 14, 16, 18, 20];
+const PREVIOUS_ARENA_COUNTS: &[usize] = &[8, 10, 12, 14, 16, 18, 20, 22];
 const ARENA_COUNT: usize = ArenaId::ALL.len();
 
 fn known_counts(len: usize) -> bool {
@@ -857,6 +857,40 @@ mod tests {
             assert_eq!(Store::load(dir.path().to_owned(), 2).data, store.data);
         }
     }
+    fn check_replays_and_backup(store: &mut Store, old: &serde_json::Value, bytes: &[u8]) {
+        let path = store.folder.join("profiles.json");
+        let backup = store.folder.join("profiles.bak");
+        for slot in &store.data.slots {
+            for ghost in slot.ghosts.values() {
+                let mut game =
+                    Session::training(ghost.arena, slot.level, ghost.seed, ghost.variant);
+                game.set_timer(ghost.timer);
+                game.set_assistance(ghost.assistance);
+                assert!(ghost.compatible(&game));
+            }
+        }
+        assert!(store.save());
+        assert_eq!(fs::read(&backup).unwrap(), bytes);
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        for i in 0..2 {
+            for key in ["best", "ghosts"] {
+                assert_eq!(saved["slots"][i][key], old["slots"][i][key]);
+            }
+            assert_eq!(
+                saved["slots"][i]["defeats"].as_array().unwrap().len(),
+                ARENA_COUNT
+            );
+        }
+        assert_eq!(Store::load(store.folder.clone(), 2).data, store.data);
+        // The first backup after upgrading still has the old counter length.
+        fs::write(&path, b"{").unwrap();
+        let mut recovered = Store::load(store.folder.clone(), 2);
+        assert_eq!(recovered.data, store.data);
+        assert!(recovered.save());
+        assert_eq!(fs::read(&backup).unwrap(), bytes);
+        assert_eq!(Store::load(store.folder.clone(), 2).data, store.data);
+    }
+
     #[test]
     fn twenty_arena_upgrade_keeps_playable_ghosts_and_appends_empty_counters() {
         for schema in [1, 2] {
@@ -905,30 +939,66 @@ mod tests {
                 for arena in [ArenaId::RescueBoat, ArenaId::IceCream] {
                     assert!(!slot.won(arena));
                 }
-                for ghost in slot.ghosts.values() {
-                    let mut game =
-                        Session::training(ghost.arena, slot.level, ghost.seed, ghost.variant);
-                    game.set_timer(ghost.timer);
-                    game.set_assistance(ghost.assistance);
-                    assert!(ghost.compatible(&game));
-                }
             }
             assert_eq!(one.ghosts["fire_crew/start/normal/2"].hits_at(4), 2);
             assert_eq!(two.ghosts["ice_penguin/pro/help/1"].hits_at(9), 4);
-            assert!(store.save());
-            assert_eq!(fs::read(dir.path().join("profiles.bak")).unwrap(), bytes);
-            let saved: serde_json::Value =
-                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
-            for i in 0..2 {
-                for key in ["best", "ghosts"] {
-                    assert_eq!(saved["slots"][i][key], old["slots"][i][key]);
-                }
-                assert_eq!(
-                    saved["slots"][i]["defeats"].as_array().unwrap().len(),
-                    ARENA_COUNT
-                );
+            check_replays_and_backup(&mut store, &old, &bytes);
+        }
+    }
+    #[test]
+    fn twenty_two_arena_profiles_and_their_backup_retain_both_replays() {
+        for schema in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("profiles.json");
+            let first = (1..=22_u8).collect::<Vec<_>>();
+            let second = (1..=22_u8).rev().collect::<Vec<_>>();
+            let old = serde_json::json!({
+                "schema":schema,"active":1,"serial":808,
+                "slots":[
+                    {"level":"rookie","defeats":first,"sound":false,"eco":true,
+                     "best":{"rescue_boat/start/normal":6,"ice_cream/start/help":713},
+                     "ghosts":{"rescue_boat/start/normal/2":{
+                         "version":1,"arena":"rescue_boat","difficulty":"rookie",
+                         "seed":35,"variant":2,"assistance":false,"ticks":6,"timer":false,
+                         "samples":[[0,0,0],[4,0,0],[12,0,0]],"hit_ticks":[3,6]
+                     }}},
+                    {"level":"pro","defeats":second,"last_result":807,"last_cup":791,
+                     "cups":4,"look":{"visor":true,"color_index":5},"left":true,
+                     "best":{"lava_rise/pro/normal":1592,"memory_bridge/pro/help":998,
+                             "sea_treasure/pro/normal":819,"find_pairs/pro/help":973,
+                             "fire_crew/pro/normal":1067,"ice_penguin/pro/help":693,
+                             "rescue_boat/pro/normal":941,"ice_cream/pro/help":9},
+                     "ghosts":{"ice_cream/pro/help/1":{
+                         "version":1,"arena":"ice_cream","difficulty":"pro",
+                         "seed":51,"variant":1,"assistance":true,"ticks":9,"timer":true,
+                         "samples":[[0,0,0],[0,0,0],[0,0,0],[0,0,0]],"hit_ticks":[1,3,6,9]
+                     }}}
+                ]
+            });
+            let bytes = serde_json::to_vec(&old).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let mut store = Store::load(dir.path().to_owned(), 2);
+            assert!(store.warning.is_none());
+            assert_eq!(
+                (store.data.schema, store.data.serial, store.data.active),
+                (2, 808, 1)
+            );
+            let [one, two] = &store.data.slots;
+            check_counts(one, &first);
+            check_counts(two, &second);
+            assert!(!one.sound && one.eco && two.left && two.look.visor);
+            assert_eq!(
+                (one.medals(), two.medals(), two.cups, two.look.color_index),
+                (2, 8, 4, 5)
+            );
+            let rewards = two.unlocked();
+            assert!(rewards.stripe && rewards.suit && rewards.visor && rewards.trail);
+            for slot in &store.data.slots {
+                assert!(!slot.won(ArenaId::MiniGolf) && !slot.won(ArenaId::TrafficJam));
             }
-            assert_eq!(Store::load(dir.path().to_owned(), 2).data, store.data);
+            assert_eq!(one.ghosts["rescue_boat/start/normal/2"].hits_at(5), 1);
+            assert_eq!(two.ghosts["ice_cream/pro/help/1"].hits_at(9), 4);
+            check_replays_and_backup(&mut store, &old, &bytes);
         }
     }
     #[test]
@@ -959,6 +1029,8 @@ mod tests {
             "ice_penguin",
             "rescue_boat",
             "ice_cream",
+            "mini_golf",
+            "traffic_jam",
         ];
         assert_eq!(ARENA_COUNT, ids.len());
         for (i, arena) in ArenaId::ALL.into_iter().enumerate() {
@@ -1002,7 +1074,7 @@ mod tests {
         let path = dir.path().join("profiles.json");
         let mut store = Store::load(dir.path().to_owned(), 2);
         assert!(store.save());
-        for len in [9, 11, 13, 15, 17, 19, 21, ARENA_COUNT + 1] {
+        for len in [9, 11, 13, 15, 17, 19, 21, 23, ARENA_COUNT + 1] {
             let mut file = serde_json::to_value(&store.data).unwrap();
             file["slots"][1]["defeats"] = serde_json::json!(vec![1; len]);
             let bytes = serde_json::to_vec(&file).unwrap();

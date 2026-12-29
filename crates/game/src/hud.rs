@@ -3,6 +3,7 @@ mod bridge;
 mod carnival;
 mod challenges;
 mod coast;
+mod park;
 mod penta;
 mod reaction;
 mod records;
@@ -420,7 +421,7 @@ impl Canvas<'_> {
                 WHITE,
             );
             self.hits.push((card, Act::Go(Screen::Select(a))));
-            if matches!(a, Arena::RescueBoat | Arena::IceCream) && !p.won(a) {
+            if matches!(a, Arena::MiniGolf | Arena::TrafficJam) && !p.won(a) {
                 let badge = rect(card.min.x + 42., card.max.y - 19., 66., 23.);
                 self.panel(badge, GOLD, 8.);
                 self.text(badge, "НОВОЕ", 13., NAVY);
@@ -496,6 +497,14 @@ impl Canvas<'_> {
             self.panel(rect(w - 43. + d, 42., 7., 25.), WHITE, 2.);
         }
         let minimal = g.area.size.y < 550.;
+        if let Some(state) = s.golf_state() {
+            self.golf(state, ready);
+            return;
+        }
+        if let Some(state) = s.traffic_state() {
+            self.traffic(state, ready);
+            return;
+        }
         if let Some(state) = s.boat_state() {
             self.boat(state, ready);
             return;
@@ -706,6 +715,8 @@ impl Canvas<'_> {
                     | Arena::IcePenguin
                     | Arena::RescueBoat
                     | Arena::IceCream
+                    | Arena::MiniGolf
+                    | Arena::TrafficJam
             )
         {
             let banner = rect(x, 64., 308., 62.);
@@ -720,6 +731,8 @@ impl Canvas<'_> {
                     Arena::IcePenguin => "Пингвин дома!",
                     Arena::RescueBoat => "Все на борту!",
                     Arena::IceCream => "Заказы готовы!",
+                    Arena::MiniGolf => "Все лунки пройдены!",
+                    Arena::TrafficJam => "Парковка свободна!",
                     _ => "Мягкая посадка!",
                 },
                 26.,
@@ -860,7 +873,10 @@ impl Canvas<'_> {
                 self.action(bottom - 139., "Гардероб", Act::Go(Screen::Closet), MINT);
                 self.action(
                     bottom - 70.,
-                    "Родителям   •   Удерживай 2 с",
+                    g.updater.status_label().map_or_else(
+                        || "Родителям   •   Удерживай 2 с".into(),
+                        |label| format!("{label}   •   Удержи 2 с"),
+                    ),
                     Act::Parents,
                     CARD,
                 );
@@ -939,7 +955,14 @@ impl Canvas<'_> {
                     18.,
                     SOFT,
                 );
-                self.action(y + 43., "Обновление", Act::Go(Screen::Updates), GOLD);
+                self.action(
+                    y + 43.,
+                    g.updater
+                        .status_label()
+                        .unwrap_or_else(|| "Обновление".into()),
+                    Act::Go(Screen::Updates),
+                    GOLD,
+                );
                 self.action(y + 127., "Назад", Act::Back, CARD);
             }
             Screen::Updates => {
@@ -952,6 +975,19 @@ impl Canvas<'_> {
                     MINT,
                 );
                 self.text(rect(x, top + 106., w, 48.), v.title, 23., GOLD);
+                let progress = g.updater.progress();
+                if let Some(p) = progress {
+                    let width = w - 36.;
+                    self.panel(rect(x, top + 155., width, 14.), CARD, 7.);
+                    if p > 0 {
+                        let fill = (width * f32::from(p) / 100.).max(8.);
+                        self.panel(
+                            rect(x - (width - fill) * 0.5, top + 155., fill, 14.),
+                            MINT,
+                            7.,
+                        );
+                    }
+                }
                 let lines = wrap(&v.text, 33);
                 let total = lines.len().div_ceil(9).max(1);
                 let page = g.page.min(total - 1);
@@ -961,7 +997,12 @@ impl Canvas<'_> {
                     .take(9)
                     .collect::<Vec<_>>()
                     .join("\n");
-                self.text(rect(x, top + 237., w - 16., 228.), block, 17., WHITE);
+                let text_y = if progress.is_some() {
+                    top + 274.
+                } else {
+                    top + 237.
+                };
+                self.text(rect(x, text_y, w - 16., 228.), block, 17., WHITE);
                 if total > 1 {
                     let ty = bottom - 219.;
                     if page > 0 {
@@ -977,12 +1018,30 @@ impl Canvas<'_> {
                         SOFT,
                     );
                 }
+                if progress.is_some() {
+                    self.action(
+                        bottom - 222.,
+                        "Вернуться к игре",
+                        Act::Go(Screen::Home),
+                        GOLD,
+                    );
+                    self.action(
+                        bottom - 146.,
+                        "Уведомления Android",
+                        Act::NotificationSettings,
+                        CARD,
+                    );
+                }
                 for (i, (a, name)) in v.actions.into_iter().enumerate() {
                     self.action(
-                        bottom - 146. + i as f32 * 76.,
+                        bottom - 146. + (i + usize::from(progress.is_some())) as f32 * 76.,
                         name,
                         Act::Update(a),
-                        if i == 0 { GOLD } else { CARD },
+                        if i == 0 && progress.is_none() {
+                            GOLD
+                        } else {
+                            CARD
+                        },
                     );
                 }
                 back(self);
@@ -1191,6 +1250,13 @@ impl Canvas<'_> {
                         "Рыбки  {}/{}   •   Ходы  {}",
                         state.collected, state.total, state.moves
                     )
+                } else if lost && let Some(state) = s.golf_state() {
+                    format!(
+                        "Лунки  {}/{}   •   Удары  {}",
+                        state.completed, state.total, state.shots
+                    )
+                } else if lost && let Some(state) = s.traffic_state() {
+                    format!("Уехали  {}/{}", state.cleared, state.total)
                 } else if lost && let Some(state) = s.boat_state() {
                     format!("Спасено  {}/{}", state.saved, state.total)
                 } else if lost && let Some(state) = s.cream_state() {
@@ -1544,6 +1610,7 @@ mod tests {
     mod carnival;
     mod challenges;
     mod coast;
+    mod park;
     mod reaction;
     mod rescue;
     mod space;

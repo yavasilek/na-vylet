@@ -199,6 +199,12 @@ fn record(
         "cream-three",
         "cream-help",
         "records-last",
+        "golf",
+        "golf-bank",
+        "golf-help",
+        "traffic",
+        "traffic-blocked",
+        "traffic-help",
     ];
     let end = if run.thumbs {
         Arena::ALL.len() as u32
@@ -294,6 +300,11 @@ fn record(
     if run.thumbs {
         if frame == 0 {
             g.session = Session::training(Arena::ALL[n as usize], Level::Rookie, 27, 0);
+            if matches!(g.session.arena, Arena::MiniGolf | Arena::TrafficJam) {
+                g.session = Session::training(g.session.arena, Level::Rookie, 27, 1);
+                let help = g.session.arena == Arena::MiniGolf;
+                g.session.set_assistance(help);
+            }
             if g.session.arena == Arena::RescueBoat {
                 for _ in 0..15 {
                     g.session.step(default());
@@ -857,10 +868,47 @@ fn record(
                 g.go(Screen::Records(Level::Rookie, false));
                 g.act(Act::Page(2));
             }
+            78..=83 => {
+                let arena = if n < 81 {
+                    Arena::MiniGolf
+                } else {
+                    Arena::TrafficJam
+                };
+                let variant = (n % 3) as u8;
+                let level = if variant == 0 {
+                    Level::Rookie
+                } else {
+                    Level::Pro
+                };
+                g.session = Session::training(arena, level, 27, variant);
+                g.session.set_assistance(variant == 2);
+                g.ready();
+                if variant == 1 {
+                    g.start();
+                    let input = if let Some(state) = g.session.golf_state() {
+                        let [x, forward] = state.target.unwrap();
+                        Input {
+                            x,
+                            forward,
+                            tap: true,
+                            ..default()
+                        }
+                    } else {
+                        let s = g.session.traffic_state().unwrap();
+                        let tile = (0..(s.size * s.size) as u8)
+                            .find(|&i| s.cars[i as usize].is_some() && !s.can_exit(i));
+                        Input { tile, ..default() }
+                    };
+                    g.session.step(input);
+                    for _ in 0..10 {
+                        g.session.step(default());
+                    }
+                }
+            }
             _ => {}
         }
     }
-    if (24..=77).contains(&n) {
+    if (24..=83).contains(&n) {
         // Cancel this frame's dt before the input system advances the clock.
         g.accumulator = -time.delta_secs_f64();
     }

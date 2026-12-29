@@ -26,7 +26,7 @@ if ($LASTEXITCODE -or !$badging[0].StartsWith($identity)) { throw "Неверн�
 if ($badging -cnotcontains "minSdkVersion:'26'" -or $badging -cnotcontains "targetSdkVersion:'36'" -or
         $badging -cnotcontains "native-code: 'arm64-v8a'") { throw 'Несовместимые API или ABI.' }
 $actual = @($badging | Where-Object { $_ -match '^uses-permission' } | Sort-Object)
-$allowed = @('INTERNET','REQUEST_INSTALL_PACKAGES','VIBRATE') | ForEach-Object { "uses-permission: name='android.permission.$_'" }
+$allowed = @('FOREGROUND_SERVICE','FOREGROUND_SERVICE_DATA_SYNC','INTERNET','POST_NOTIFICATIONS','REQUEST_INSTALL_PACKAGES','VIBRATE') | ForEach-Object { "uses-permission: name='android.permission.$_'" }
 if (Compare-Object -ReferenceObject $allowed -DifferenceObject $actual -CaseSensitive) {
     throw "Проверьте разрешения Android. $($actual -join ', ')"
 }
@@ -39,6 +39,12 @@ foreach ($setting in @('allowBackup', 'usesCleartextTraffic', 'fullBackupContent
 if ($xml -notmatch 'E: receiver [^\n]+\n[^\n]+="com\.yavasilek\.navylet\.InstallReceiver"[^\n]*\n[^\n]+:exported\(\w+\)=false' -or
     $xml -notmatch '"android\.app\.lib_name"[^\n]*\n[^\n]+="game_android"' -or
     $xml -notmatch '"com\.yavasilek\.navylet\.MainActivity"') { throw 'Манифест GameActivity или InstallReceiver не соответствует проекту.' }
+$services = [regex]::Matches($xml, '(?m)E: service [^\n]+\n(?:[ \t]+A: [^\n]+\n)+')
+if ($services.Count -ne 1 -or $services[0].Value -notmatch '="com\.yavasilek\.navylet\.DownloadService"' -or
+    $services[0].Value -notmatch ':exported\(\w+\)=false' -or
+    $services[0].Value -notmatch ':foregroundServiceType\(\w+\)=(?:0x0*1|1)\b') {
+    throw 'Ожидалась одна приватная служба загрузки с типом dataSync.'
+}
 & $tools.Align -c -P 16 -v 4 $path | Out-Null
 if ($LASTEXITCODE) { throw 'Проверка выравнивания ZIP 16 КиБ не пройдена.' }
 

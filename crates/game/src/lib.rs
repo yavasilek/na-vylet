@@ -91,6 +91,7 @@ enum Act {
     Color(u8),
     Parents,
     Update(Action),
+    NotificationSettings,
     Page(i8),
     NewMaps,
     Guard(i8),
@@ -201,9 +202,6 @@ impl Game {
     fn go(&mut self, screen: Screen) {
         if screen == Screen::Home {
             self.help_declined = None;
-        }
-        if self.screen == Screen::Updates && screen != Screen::Updates {
-            self.updater.leave();
         }
         if screen == Screen::Updates {
             self.updater.enter();
@@ -395,6 +393,7 @@ impl Game {
                 self.store.save();
             }
             Act::Parents => self.go(Screen::Confirm),
+            Act::NotificationSettings => self.updater.notification_settings(),
             Act::Update(a) => {
                 self.page = 0;
                 if a == Action::Install && !self.store.save() {

@@ -21,7 +21,7 @@ fn shortcut_opens_the_last_row_without_starting_a_race() {
             assert_eq!(g.screen, Screen::Home);
             assert_eq!(g.scroll, hud.max_scroll);
             let bottom = buttons(&g);
-            for arena in [Arena::RescueBoat, Arena::IceCream] {
+            for arena in [Arena::MiniGolf, Arena::TrafficJam] {
                 let act = Act::Go(Screen::Select(arena));
                 let at = center(&bottom, act);
                 assert_eq!(bottom.hit(at), Some(act));
@@ -32,6 +32,45 @@ fn shortcut_opens_the_last_row_without_starting_a_race() {
             }
         }
     }
+}
+
+#[test]
+fn new_badges_follow_each_profiles_medals() {
+    if count() != Arena::ALL.len() {
+        return;
+    }
+    let (mut g, _dir) = isolated();
+    tap(&mut g, Act::NewMaps);
+    let badges = |game: &Game| {
+        let (canvas, _) = layout(game);
+        let hud = buttons(game);
+        canvas
+            .layers
+            .iter()
+            .filter_map(|layer| match &layer.paint {
+                Paint::Label(text, ..) if text == "НОВОЕ" => {
+                    let Some(Act::Go(Screen::Select(arena))) = hud.hit(layer.rect.center()) else {
+                        panic!("badge must point to a playable card");
+                    };
+                    Some(arena)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(badges(&g), [Arena::MiniGolf, Arena::TrafficJam]);
+    g.store
+        .edit()
+        .best
+        .insert("mini_golf/start/help".into(), 751);
+    assert_eq!(badges(&g), [Arena::TrafficJam]);
+    g.store
+        .edit()
+        .best
+        .insert("traffic_jam/pro/normal".into(), 477);
+    assert!(badges(&g).is_empty());
+    g.store.data.active = 1;
+    assert_eq!(badges(&g), [Arena::MiniGolf, Arena::TrafficJam]);
 }
 
 #[test]
@@ -51,7 +90,12 @@ fn newest_records_are_one_tap_away_on_both_screen_orientations() {
         tap(&mut g, Act::Go(Screen::Records(Level::Pro, true)));
         assert_eq!(g.page, 2);
         let (canvas, _) = layout(&g);
-        for arena in [Arena::RescueBoat, Arena::IceCream] {
+        for arena in [
+            Arena::RescueBoat,
+            Arena::IceCream,
+            Arena::MiniGolf,
+            Arena::TrafficJam,
+        ] {
             assert!(canvas.layers.iter().any(|layer| matches!(
                 &layer.paint, Paint::Label(text, ..) if text == arena.title()
             )));

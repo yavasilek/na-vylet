@@ -1,6 +1,7 @@
 use crate::{MAX_APK, MAX_MANIFEST, apk_name, lower_hex, valid_tag};
 use reqwest::header::{
-    ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, ETAG, HeaderMap, IF_NONE_MATCH, LOCATION, USER_AGENT,
+    ACCEPT, ACCEPT_ENCODING, CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, ETAG, HeaderMap,
+    IF_NONE_MATCH, LOCATION, RANGE, USER_AGENT,
 };
 use reqwest::{Client, Method, Request, Url};
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,7 @@ pub(crate) const INVALID: &str = "Не удалось проверить обн�
 pub(crate) const STORAGE: &str = "Не удалось записать файл. Проверьте свободное место";
 pub(crate) const OFFLINE: &str =
     "Не удалось связаться с сервером. Проверьте интернет и повторите позже";
+pub(crate) const TEMPORARY: &str = "Сервер временно недоступен. Повторите позже";
 const BAD_HOST: &str = "Неизвестный адрес загрузки. Проверьте официальный выпуск вручную";
 const API: &str = "/repos/yavasilek/na-vylet/releases";
 const MAX_LATEST: u64 = 2 * 1024 * 1024;
@@ -131,7 +133,7 @@ pub(crate) enum Body {
 }
 
 impl Body {
-    async fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
+    pub(crate) async fn next(&mut self) -> Result<Option<Vec<u8>>, String> {
         match self {
             Self::Http(response) => response
                 .chunk()
@@ -196,7 +198,7 @@ impl Reply {
     }
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Asset {
     pub id: u64,
     pub name: String,
@@ -234,7 +236,7 @@ struct Latest {
     assets: Vec<Asset>,
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Selection {
     pub id: u64,
     pub tag: String,
@@ -301,11 +303,21 @@ pub(crate) struct Network<'a> {
     pub origin: &'a str,
 }
 
+// ADB cannot always bind privileged ports on a stock Android emulator.
+// Only the isolated E2E flavour uses the local HTTPS fixture on 8443.
+fn expected_port(origin: &str) -> u16 {
+    if cfg!(all(feature = "e2e", target_os = "android")) && origin == "https://localhost:8443" {
+        8443
+    } else {
+        443
+    }
+}
+
 fn origin_url(origin: &str) -> Result<Url, String> {
     let parsed = Url::parse(origin).map_err(|_| BAD_HOST)?;
     if parsed.origin().ascii_serialization() != origin
         || parsed.scheme() != "https"
-        || parsed.port_or_known_default() != Some(443)
+        || parsed.port_or_known_default() != Some(expected_port(origin))
         || parsed.host_str().is_none()
     {
         return Err(BAD_HOST.into());
@@ -315,11 +327,12 @@ fn origin_url(origin: &str) -> Result<Url, String> {
 
 fn check_url(url: &Url, api: &Url, asset: bool) -> Result<(), String> {
     if url.scheme() != "https"
-        || url.port_or_known_default() != Some(443)
+        || url.port_or_known_default() != api.port_or_known_default()
         || url.fragment().is_some()
         || url.password().is_some()
         || !url.username().is_empty()
-        || !(url.host_str() == api.host_str() || (asset && url.host_str() == Some(CDN)))
+        || !(url.host_str() == api.host_str()
+            || (asset && url.host_str() == Some(CDN) && url.port_or_known_default() == Some(443)))
     {
         return Err(BAD_HOST.into());
     }
@@ -373,6 +386,15 @@ fn wait_message(delay: u64) -> String {
 
 impl Network<'_> {
     async fn get(&self, asset_id: Option<u64>, etag: Option<&str>) -> Result<Reply, String> {
+        self.request(asset_id, etag, 0).await
+    }
+
+    async fn request(
+        &self,
+        asset_id: Option<u64>,
+        etag: Option<&str>,
+        offset: u64,
+    ) -> Result<Reply, String> {
         let now = self.clock.now();
         let blocked_until = self.blocked_until.load(Ordering::Relaxed);
         if blocked_until > now {
@@ -399,6 +421,12 @@ impl Network<'_> {
                     .map_err(|_| INVALID)?,
             );
             h.insert(ACCEPT_ENCODING, "identity".parse().unwrap());
+            if offset > 0 {
+                h.insert(
+                    RANGE,
+                    format!("bytes={offset}-").parse().map_err(|_| INVALID)?,
+                );
+            }
             h.insert(
                 ACCEPT,
                 if asset_id.is_some() {
@@ -418,6 +446,7 @@ impl Network<'_> {
             let reply = self.transport.execute(req).await?;
             match reply.status {
                 200 => return Ok(reply),
+                206 if offset > 0 => return Ok(reply),
                 304 if asset_id.is_none() => return Ok(reply),
                 301 | 302 | 303 | 307 | 308 if redirects < 5 => {
                     let location = reply
@@ -449,7 +478,15 @@ impl Network<'_> {
                     return Err("GitHub отказал в доступе".into());
                 }
                 404 => return Err("Релиз пока недоступен".into()),
-                500..=599 => return Err("Сервер временно недоступен. Повторите позже".into()),
+                408 | 500..=599 if reply.headers.contains_key("retry-after") => {
+                    let now = self.clock.now();
+                    if let Some(until) = rate(&reply.headers, reply.status, now) {
+                        self.blocked_until.store(until, Ordering::Relaxed);
+                        return Err(wait_message(until.saturating_sub(now)));
+                    }
+                    return Err(TEMPORARY.into());
+                }
+                408 | 500..=599 => return Err(TEMPORARY.into()),
                 _ => return Err(INVALID.into()),
             }
         }
@@ -491,6 +528,44 @@ impl Network<'_> {
         Ok(data)
     }
 
+    /// Каждый повтор начинает путь с проверенного asset ID. Временные URL CDN
+    /// не сохраняем. Если сервер проигнорировал Range, 200 означает полный файл.
+    pub(crate) async fn apk_response(&self, asset: &Asset, offset: u64) -> Result<Reply, String> {
+        if offset >= asset.size || asset.size > MAX_APK {
+            return Err(INVALID.into());
+        }
+        let response = self.request(Some(asset.id), None, offset).await?;
+        let h = &response.headers;
+        for key in [CONTENT_RANGE, CONTENT_LENGTH, CONTENT_ENCODING] {
+            if h.get_all(key).iter().count() > 1 {
+                return Err(INVALID.into());
+            }
+        }
+        let expected = if response.status == 206 {
+            let range = format!("bytes {offset}-{}/{}", asset.size - 1, asset.size);
+            if !header(h, "content-range").is_some_and(|v| v.eq_ignore_ascii_case(&range)) {
+                return Err(INVALID.into());
+            }
+            asset.size - offset
+        } else {
+            if h.contains_key(CONTENT_RANGE) {
+                return Err(INVALID.into());
+            }
+            asset.size
+        };
+        if h.get(CONTENT_LENGTH).is_some_and(|v| {
+            !v.as_bytes().iter().all(u8::is_ascii_digit)
+                || v.to_str().ok().and_then(|s| s.parse::<u64>().ok()) != Some(expected)
+        }) || h
+            .get(CONTENT_ENCODING)
+            .is_some_and(|v| !v.as_bytes().eq_ignore_ascii_case(b"identity"))
+        {
+            return Err(INVALID.into());
+        }
+        Ok(response)
+    }
+
+    #[cfg(not(target_os = "android"))]
     pub(crate) async fn apk(
         &self,
         asset: &Asset,

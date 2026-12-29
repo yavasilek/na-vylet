@@ -11,6 +11,7 @@ import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
 import android.view.View;
+import android.widget.Toast;
 import androidx.activity.OnBackPressedCallback;
 import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
@@ -34,6 +35,9 @@ public final class MainActivity extends GameActivity {
     private static native void nativeBack();
     private static native void nativeInsets(int left, int top, int right, int bottom);
     private static volatile Application app;
+    // A notification shade may pause a still-visible activity. This flag
+    // only gates the first foreground-service launch, never the transfer.
+    private static volatile boolean started;
     private static volatile Boolean returnedFromSettings;
     private static boolean requestedSettings;
     private Insets systemInsets = Insets.NONE;
@@ -62,10 +66,12 @@ public final class MainActivity extends GameActivity {
 
     @Override protected void onStart() {
         super.onStart();
+        started = true;
         folds.addWindowLayoutInfoListener(this, ContextCompat.getMainExecutor(this), onLayout);
     }
 
     @Override protected void onStop() {
+        started = false;
         folds.removeWindowLayoutInfoListener(onLayout);
         super.onStop();
     }
@@ -162,6 +168,21 @@ public final class MainActivity extends GameActivity {
         finally { task.cancel(false); }
     }
 
+    private static void notificationSettings() {
+        MainActivity activity = InstallReceiver.visible();
+        if (activity == null) return;
+        activity.runOnUiThread(() -> {
+            if (activity != InstallReceiver.visible() || !activity.hasWindowFocus()) return;
+            Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, activity.getPackageName());
+            try {
+                activity.startActivity(intent);
+            } catch (RuntimeException unavailable) {
+                Toast.makeText(activity, R.string.download_settings_unavailable, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
     // All calls involving packages/files are made on the updater's worker.
     static String bridge(String request) {
         try {
@@ -176,6 +197,16 @@ public final class MainActivity extends GameActivity {
                     return "ok";
                 case "device": return Packages.device(app).toString();
                 case "inspect": return Packages.inspect(app, args.getString("path")).toString();
+                case "download_progress":
+                    DownloadService.progress(app, Long.parseUnsignedLong(args.getString("op")),
+                            args.getLong("done"), args.getLong("total"), started);
+                    return "ok";
+                case "download_finished":
+                    DownloadService.finished(Long.parseUnsignedLong(args.getString("op")));
+                    return "ok";
+                case "notification_settings":
+                    notificationSettings();
+                    return "ok";
                 case "permission":
                     Boolean afterSettings = returnedFromSettings;
                     returnedFromSettings = null;

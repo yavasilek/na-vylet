@@ -204,9 +204,16 @@ struct Phone {
     copy_error: AtomicBool,
     status: Mutex<InstallStatus>,
     now: AtomicU64,
+    notifications: Mutex<Vec<(u64, u64, u64)>>,
 }
 
 impl Platform for Phone {
+    fn download_progress(&self, id: u64, done: u64, total: u64) {
+        self.notifications.lock().unwrap().push((id, done, total));
+    }
+    fn download_finished(&self, id: u64) {
+        self.notifications.lock().unwrap().push((id, 0, 0));
+    }
     fn device(&self) -> Result<Device, String> {
         Ok(self.device.lock().unwrap().clone())
     }
@@ -287,6 +294,7 @@ impl Rig {
             copy_error: AtomicBool::new(false),
             status: Mutex::new(InstallStatus::None),
             now: AtomicU64::new(NOW),
+            notifications: Mutex::default(),
         };
         Rig {
             _root: root,
@@ -369,7 +377,6 @@ fn no_traffic_before_explicit_check_no_download_when_deferred() {
     let mut u = rig.updater();
     u.enter();
     settle(&mut u);
-    u.leave();
     u.resume();
     assert_eq!(rig.http.count(), 0);
     assert_eq!(rig.phone.checks.load(Relaxed), 0);
@@ -464,6 +471,41 @@ fn cdn_redirect_pinned_ids_and_no_request_to_latest_during_download() {
 }
 
 #[test]
+fn worker_finishes_with_no_frames_then_returns_to_a_single_verified_offer() {
+    let rig = Rig::new();
+    let mut u = rig.offered();
+    u.resume();
+    u.enter();
+    assert!(matches!(u.state, State::Offer(_)));
+    assert!(rig.phone.notifications.lock().unwrap().is_empty());
+    rig.http.enqueue(reply(200, &[], APK));
+    u.act(Action::Download);
+    // No poll: the game may be completely suspended while the worker runs.
+    spin(|| {
+        rig.phone
+            .notifications
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|e| e.2 == 0)
+    });
+    let events = rig.phone.notifications.lock().unwrap();
+    assert_eq!(events[0].1, 0);
+    assert!(events.iter().all(|e| e.0 == events[0].0));
+    assert!(events.iter().any(|e| e.1 == APK.len() as u64 && e.1 == e.2));
+    assert_eq!(events.iter().filter(|e| e.2 == 0).count(), 1);
+    drop(events);
+    u.resume();
+    settle(&mut u);
+    u.enter();
+    assert!(matches!(u.state, State::Ready(_)));
+    assert!(u.status_label().unwrap().contains("готово"));
+    assert_eq!(rig.phone.installs.load(Relaxed), 0);
+    assert_eq!(rig.http.count(), 3);
+    assert_eq!(rig.payloads().len(), 1);
+}
+
+#[test]
 fn redirects_fail_closed_and_limit_loops() {
     for url in [
         "https://attacker.invalid",
@@ -535,8 +577,8 @@ fn network_and_rate_errors_are_explicit_and_bounded() {
 }
 
 #[test]
-fn stalled_stream_and_exit_discard_part() {
-    for leave in [false, true] {
+fn only_explicit_cancel_stops_a_stalled_background_transfer() {
+    for reenter in [false, true] {
         let rig = Rig::new();
         let mut u = rig.offered();
         let mut resp = reply(200, &[], "");
@@ -545,13 +587,22 @@ fn stalled_stream_and_exit_discard_part() {
         u.act(Action::Download);
         spin(|| rig.http.count() == 3);
         assert_eq!(rig.payloads().len(), 1);
-        if leave {
-            u.leave();
-        } else {
-            u.act(Action::Cancel);
+        if reenter {
+            for _ in 0..5 {
+                u.resume();
+                u.enter();
+                u.act(Action::Download);
+            }
         }
+        assert_eq!(rig.http.count(), 3);
+        assert_eq!(u.progress(), Some(0));
+        assert!(u.view().text.contains("в фоне"));
+        u.act(Action::Cancel);
         settle(&mut u);
         assert!(u.view().text.contains("отменена"));
+        let events = rig.phone.notifications.lock().unwrap();
+        assert_eq!(events[0].2, APK.len() as u64);
+        assert_eq!(events.last(), Some(&(events[0].0, 0, 0)));
         assert!(rig.payloads().is_empty());
         assert_eq!(rig.phone.installs.load(Relaxed), 0);
     }
@@ -565,17 +616,12 @@ fn memory_limits_and_corruption_rejected_even_without_content_length() {
         .enqueue(reply(200, &[], vec![0; 2 * 1024 * 1024 + 1]));
     act(&mut u, Action::Check);
     assert!(matches!(u.state, State::Error(_)));
-    for mut response in [
+    for response in [
         reply(200, &[("content-length", "32")], APK),
         reply(200, &[], &APK[1..]),
         reply(200, &[], vec![0; APK.len()]),
         reply(200, &[], vec![0; APK.len() + 1]),
-        reply(500, &[], b""),
     ] {
-        if response.status == 500 {
-            response.status = 200;
-            response.body = Body::Fake([Ok(vec![1]), Err("offline".into())].into());
-        }
         let rig = Rig::new();
         let mut u = rig.offered();
         rig.http.enqueue(response);
@@ -758,3 +804,6 @@ fn profile_write_error_blocks_install_and_new_version_cleans_cache() {
     assert!(updated.view().text.contains("Установлена 0.1.1"));
     assert!(rig.payloads().is_empty());
 }
+
+#[path = "resume_tests.rs"]
+mod resume;

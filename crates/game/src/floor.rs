@@ -22,6 +22,12 @@ impl View {
         Self::frame(area, 0, 5.25)
     }
     pub fn circuit(area: Area, size: usize) -> Self {
+        Self::overhead(area, size, size as f32 * FLOOR_CELL + 2.52)
+    }
+    pub fn golf(area: Area) -> Self {
+        Self::overhead(area, 0, 9.64)
+    }
+    fn overhead(area: Area, size: usize, span: f32) -> Self {
         let Vec2 { x: w, y: h } = area.size;
         let wide = w > h * 1.15;
         let center = area.viewport.center();
@@ -32,7 +38,7 @@ impl View {
             (w - 10.).min(h - 305.)
         };
         let focus = Vec2::new(w * 0.5, h * 0.5 + if wide { 36. } else { 33. });
-        let scale = space / (size as f32 * FLOOR_CELL + 2.52);
+        let scale = space / span;
         let camera = Transform::from_xyz(
             (center.x - focus.x) / scale,
             focal / scale,
@@ -47,14 +53,34 @@ impl View {
         }
     }
     pub fn cell(&self, index: usize) -> Vec2 {
+        self.cell_at(index, 0.12)
+    }
+    fn cell_at(&self, index: usize, y: f32) -> Vec2 {
         let pos = |i: usize| (i as f32 + 0.5 - self.size as f32 * 0.5) * FLOOR_CELL;
-        self.project([pos(index % self.size), 0.12, pos(index / self.size)])
+        self.project([pos(index % self.size), y, pos(index / self.size)])
+    }
+    pub fn car(&self, index: usize) -> Vec2 {
+        self.cell_at(index, 0.446)
+    }
+    pub fn pick_car(&self, at: Vec2) -> Option<u8> {
+        self.pick_grid(at, self.car(0), self.car(1))
+    }
+    // Invert the top-down projection at ball height, including any offset
+    // between the safe gameplay area and a foldable's full viewport.
+    pub fn golf_point(&self, at: Vec2) -> Option<[f32; 2]> {
+        let center = self.project([0., 0.2, 0.]);
+        let scale = self.project([1., 0.2, 0.]).x - center.x;
+        let point = (at - center) / scale;
+        (point.abs().max_element() <= 4.17).then_some(point.to_array())
     }
     // The circuit has its first row at -Z. Use the visible tops of the
     // tiles as the input plane and leave the two outer terminals inert.
     pub fn pick_circuit(&self, at: Vec2) -> Option<u8> {
-        let stride = self.cell(1).x - self.cell(0).x;
-        let uv = (at - self.cell(0)) / stride + Vec2::splat(0.5);
+        self.pick_grid(at, self.cell(0), self.cell(1))
+    }
+    fn pick_grid(&self, at: Vec2, first: Vec2, second: Vec2) -> Option<u8> {
+        let stride = second.x - first.x;
+        let uv = (at - first) / stride + Vec2::splat(0.5);
         (uv.min_element() >= 0. && uv.max_element() < self.size as f32)
             .then(|| (uv.y as usize * self.size + uv.x as usize) as u8)
     }

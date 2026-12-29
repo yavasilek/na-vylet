@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="download_channel">Загрузка обновлений</string>
+    <string name="download_title">Скачиваем обновление</string>
+    <string name="download_progress">%1$d%% · Нажмите, чтобы вернуться в игру</string>
+    <string name="download_verify">Проверяем обновление</string>
+    <string name="download_return">Нажмите, чтобы вернуться в игру</string>
+    <string name="download_settings_unavailable">На этом устройстве не удалось открыть настройки уведомлений.</string>
+</resources>

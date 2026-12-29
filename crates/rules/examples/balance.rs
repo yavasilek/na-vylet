@@ -21,6 +21,39 @@ impl Controller {
             return Input::default();
         }
         let imperfect = matches!(self, Self::Delayed);
+        if let Some(golf) = s.golf_state() {
+            let interval = if imperfect { 63 } else { 22 };
+            if s.tick.is_multiple_of(interval)
+                && let Some([mut x, forward]) = golf.target
+            {
+                if imperfect && (s.seed + golf.shots as u64).is_multiple_of(4) {
+                    x += 0.92;
+                }
+                return Input {
+                    tap: true,
+                    x,
+                    forward,
+                    ..Input::default()
+                };
+            }
+            return Input::default();
+        }
+        if let Some(traffic) = s.traffic_state() {
+            let interval = if imperfect { 44 } else { 22 };
+            if traffic.ready && s.tick.is_multiple_of(interval) {
+                let mut tile = traffic.target;
+                if imperfect && (s.seed + u64::from(s.tick / interval)).is_multiple_of(5) {
+                    tile = (0..25)
+                        .find(|&i| traffic.cars[i as usize].is_some() && !traffic.can_exit(i))
+                        .or(tile);
+                }
+                return Input {
+                    tile,
+                    ..Input::default()
+                };
+            }
+            return Input::default();
+        }
         if let Some(b) = s.boat_state() {
             let interval = if imperfect { 65 } else { 12 };
             if b.flying && s.tick.is_multiple_of(interval) {
@@ -326,6 +359,14 @@ fn main() {
     simulate(ArenaId::IceCream);
     println!(
         "\nЭталон выбирает следующий вкус снизу вверх по образцу раз в 21 тик. Неточный контроллер выбирает раз в 45 тиков и каждый шестой раз нажимает на соседний вкус. Начальный сдвиг зависит от номера попытки."
+    );
+    simulate(ArenaId::MiniGolf);
+    println!(
+        "\nЭталон каждые 22 тика проверяет, остановился ли мяч, и целится по видимой геометрии поля. Неточный контроллер проверяет каждые 63 тика и каждый четвёртый удар смещает вправо на 0,92 м."
+    );
+    simulate(ArenaId::TrafficJam);
+    println!(
+        "\nЭталон выбирает машину со свободным выездом каждые 22 тика. Неточный контроллер действует каждые 44 тика и при каждом пятом выборе по возможности нажимает на заблокированную машину."
     );
     println!(
         "\nВремя игрока фиксируется до ускоренного расчёта остальных участников. Прочерк означает отсутствие наблюдений. Эти данные характеризуют программные контроллеры. Для оценки сложности и удобства управления нужны игровые сеансы с людьми на телефоне."

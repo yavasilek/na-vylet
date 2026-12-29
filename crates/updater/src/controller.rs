@@ -99,10 +99,21 @@ impl Updater {
         let result = std::thread::Builder::new()
             .name("navylet-updater".into())
             .spawn(move || {
+                // The worker owns the foreground service. Android can suspend
+                // rendering for the entire transfer, including verification.
+                let download = matches!(job, Job::Download(_));
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if let Job::Download(ref offer) = job {
+                        service
+                            .platform
+                            .download_progress(id, 0, offer.manifest.size_bytes);
+                    }
                     service.execute(job, &signal)
                 }))
                 .unwrap_or_else(|_| Err("Не удалось завершить проверку".into()));
+                if download {
+                    service.platform.download_finished(id);
+                }
                 signal.send(Event::Finished(result));
             });
         if result.is_err() {
@@ -150,17 +161,37 @@ impl Updater {
 
     pub fn enter(&mut self) {
         self.poll();
-        if !matches!(self.state, State::Message(_) | State::Error(_)) {
+        if matches!(self.state, State::Idle) {
             self.start(Job::Refresh {
                 after_settings: false,
             });
         }
     }
 
-    /// Прерывает только сеть. Сессию PackageInstaller ведём до проверки её статуса.
-    pub fn leave(&mut self) {
-        if let Some(active) = self.active.as_mut().filter(|v| v.network) {
-            active.cancel.stop();
+    pub fn progress(&self) -> Option<u8> {
+        if let State::Downloading(done, total) = self.state {
+            Some((done.saturating_mul(100) / total.max(1)).min(100) as u8)
+        } else {
+            None
+        }
+    }
+
+    /// Notification settings are optional and never take over the download job.
+    pub fn notification_settings(&self) {
+        if self.progress().is_some() {
+            let platform = self.service.platform.clone();
+            let _ = std::thread::Builder::new()
+                .name("navylet-notifications".into())
+                .spawn(move || platform.notification_settings());
+        }
+    }
+
+    pub fn status_label(&self) -> Option<String> {
+        match self.state {
+            State::Downloading(..) => self.progress().map(|p| format!("Загрузка  {p}%")),
+            State::Paused(..) => Some("Докачать обновление".into()),
+            State::Ready(_) | State::Access(_) => Some("Обновление готово".into()),
+            _ => None,
         }
     }
 
@@ -181,16 +212,24 @@ impl Updater {
 
     /// Перед Install вызывающая игра обязана сохранить оба профиля.
     pub fn act(&mut self, action: Action) {
-        if action == Action::Cancel && self.active.is_some() {
-            self.leave();
+        self.poll();
+        if let Some(active) = &self.active {
+            if active.network
+                && action == Action::Cancel
+                && matches!(self.state, State::Downloading(..) | State::Checking)
+            {
+                active.cancel.stop();
+            }
             return;
         }
-        if self.active.is_some() || !self.view().actions.iter().any(|(a, _)| *a == action) {
+        if !self.view().actions.iter().any(|(a, _)| *a == action) {
             return;
         }
         match (action, &self.state) {
             (Action::Check, _) => self.start(Job::Check),
-            (Action::Download, State::Offer(o)) => self.start(Job::Download(o.clone())),
+            (Action::Download, State::Offer(o) | State::Paused(o, _)) => {
+                self.start(Job::Download(o.clone()))
+            }
             (Action::Install, State::Ready(r)) => self.start(Job::Install(r.clone())),
             (Action::Settings, State::Access(r)) => self.start(Job::Settings(r.clone())),
             (Action::Refresh, _) => self.start(Job::Refresh {
@@ -232,10 +271,15 @@ impl Updater {
                     vec![(Download, "Скачать"), later],
                 )
             }
+            State::Paused(o, done) => (
+                "Загрузка прервана".into(),
+                format!("Версия {}\nСохранено {}\nПроверьте интернет и продолжите загрузку.", o.manifest.version_name, transfer_size(*done, o.manifest.size_bytes)),
+                vec![(Download, "Продолжить загрузку"), check],
+            ),
             State::Downloading(done, total) => (
-                "Загрузка".into(),
-                format!("{:.2} из {:.2} МиБ · {}%", mib(*done), mib(*total), done * 100 / total.max(&1)),
-                vec![cancel],
+                format!("Загрузка   {}%", self.progress().unwrap_or(0)),
+                format!("{}\n\nМожно играть или свернуть игру.\nЗагрузка продолжится в фоне.\nДля установки вернитесь сюда.", transfer_size(*done, *total)),
+                vec![(Cancel,"Отменить загрузку")],
             ),
             State::Verifying => (
                 "Проверяем обновление".into(),
@@ -276,10 +320,8 @@ impl Updater {
     }
 }
 
-impl Drop for Updater {
-    fn drop(&mut self) {
-        self.leave();
-    }
+fn transfer_size(done: u64, total: u64) -> String {
+    format!("{:.2} из {:.2} МиБ", mib(done), mib(total)).replace('.', ",")
 }
 
 fn mib(bytes: u64) -> f64 {

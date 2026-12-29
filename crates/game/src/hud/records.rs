@@ -256,18 +256,19 @@ impl Canvas<'_> {
         let full_rows = if wide { capacity.div_ceil(2) } else { capacity };
         let split = visible.len() > full_rows;
         let rows = visible.len().min(full_rows);
-        let last_pair = pages > 1 && visible.len() <= 2;
-        let score_width = if last_pair && wide {
+        // A short final page can use one generous column, even in landscape.
+        let short_page = pages > 1 && visible.len() <= PER_PAGE / 2;
+        let score_width = if short_page && wide {
             column * 1.25
         } else {
             column
         };
         // Leave room for rounding the Russian title to whole device pixels.
-        let score_font = if last_pair { 21. } else { 18. };
+        let score_font = if short_page { 21. } else { 18. };
         let footer = pager_height + if wide { 84. } else { 42. - 10. * compact };
         let table_top = top + if wide { 172. } else { 210. - 20. * compact };
         let row_space = bottom - footer - table_top;
-        let max_pitch = if last_pair { 80. } else { 56. };
+        let max_pitch = if short_page { 80. } else { 56. };
         let pitch = (row_space / rows as f32).min(max_pitch * k);
         // The ribbons are taller than the disc. Keep both inside the row.
         let medal_scale = k.min((pitch - 3. * k) / 32.);
@@ -415,6 +416,8 @@ mod tests {
             (Arena::IcePenguin, Level::Rookie, true, 1800),
             (Arena::RescueBoat, Level::Rookie, false, 960),
             (Arena::IceCream, Level::Pro, true, 720),
+            (Arena::MiniGolf, Level::Pro, false, 1080),
+            (Arena::TrafficJam, Level::Rookie, true, 840),
         ];
         for (arena, level, help, ticks) in records {
             let slot = game.store.edit();
@@ -461,6 +464,7 @@ mod tests {
         assert_eq!(record_range(1, 20), 10..20);
         assert_eq!(record_range(2, 21), 20..21);
         assert_eq!(record_range(2, 22), 20..22);
+        assert_eq!(record_range(2, 24), 20..24);
         for total in 1_usize..=60 {
             let pages = total.div_ceil(PER_PAGE);
             let indices: Vec<_> = (0..pages)
@@ -599,8 +603,8 @@ mod tests {
                     label("Рекорд");
                 }
                 label("Назад");
-                if count() == 22 {
-                    for (i, title) in ["1–10", "11–20", "21–22"].into_iter().enumerate() {
+                if count() == 24 {
+                    for (i, title) in ["1–10", "11–20", "21–24"].into_iter().enumerate() {
                         let tab = label(title);
                         let delta = i as i8 - page as i8;
                         assert!(
@@ -623,7 +627,7 @@ mod tests {
                 let mut positions = Vec::new();
                 let column_rows = count().min(PER_PAGE).div_ceil(2);
                 let split = canvas.wide && visible.len() > column_rows;
-                let short_page = page > 0 && visible.len() <= 2;
+                let short_page = page > 0 && visible.len() <= 4;
                 for (local, i) in visible.enumerate() {
                     let arena = Arena::ALL[i];
                     let name = label(arena.title());

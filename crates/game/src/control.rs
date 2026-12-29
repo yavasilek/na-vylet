@@ -83,6 +83,9 @@ pub struct Controls {
     ski_target: Option<f32>,
     // A release carries its own position even if no render tick saw the drag.
     cast_at: Option<f32>,
+    // A golf shot is a destination in world space, independent of stick axes.
+    shot: Option<[f32; 2]>,
+    golf_cursor: Option<[f32; 2]>,
     pub press: Option<Touch>,
     pub next: Input,
     pub hint_until: f32,
@@ -194,6 +197,8 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         | Arena::FireCrew
                         | Arena::IcePenguin
                         | Arena::RescueBoat
+                        | Arena::MiniGolf
+                        | Arena::TrafficJam
                         | Arena::StopGo
                         | Arena::Pentasprint
                 );
@@ -202,6 +207,24 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     return;
                 }
                 if g.input.stick.is_some() && stick {
+                    return;
+                }
+                if arena == Arena::MiniGolf {
+                    if g.input.shot.is_none() && golf_target(g, local).is_some() {
+                        g.input.golf_cursor = None;
+                        g.input.stick = Some(t);
+                    }
+                    return;
+                }
+                if let Some(board) = g.session.traffic_state() {
+                    if board.ready
+                        && g.input.next.tile.is_none()
+                        && let Some(i) = floor::View::circuit(g.area, board.size).pick_car(local)
+                        && board.cars[i as usize].is_some()
+                    {
+                        g.input.cursor = None;
+                        g.input.stick = Some(t);
+                    }
                     return;
                 }
                 if arena == Arena::IceCream {
@@ -343,6 +366,21 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
         TouchPhase::Ended => {
             if let Some(t) = g.input.stick.filter(|t| t.id == id) {
                 g.input.stick = None;
+                if g.session.arena == Arena::MiniGolf {
+                    if let Some(aim) = golf_target(g, local) {
+                        shoot(g, aim);
+                    }
+                    return;
+                }
+                if let Some(board) = g.session.traffic_state() {
+                    let view = floor::View::circuit(g.area, board.size);
+                    if let Some(i) = view.pick_car(local)
+                        && view.pick_car(t.start) == Some(i)
+                    {
+                        dispatch(g, i);
+                    }
+                    return;
+                }
                 if g.session.arena == Arena::RescueBoat {
                     steer_boat(g, local.x);
                 }
@@ -402,6 +440,56 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
             g.input = default();
             g.pause_because(Some("Касание прервано"));
         }
+    }
+}
+fn golf_target(g: &Game, point: Vec2) -> Option<[f32; 2]> {
+    let s = g.session.golf_state()?;
+    if !s.can_shoot {
+        return None;
+    }
+    let view = floor::View::golf(g.area);
+    let [x, z] = crate::world::golf_flag(s.cup);
+    let flag = view.project([x, 0.2, z]);
+    let unit = view.project([1., 0.2, 0.]).x - view.project([0., 0.2, 0.]).x;
+    if (point - flag)
+        .abs()
+        .cmple(Vec2::new(0.5, 0.45) * unit)
+        .all()
+    {
+        return Some(s.cup);
+    }
+    let target = view.golf_point(point)?;
+    if Vec2::from(target).distance(Vec2::from(s.cup)) <= s.cup_radius {
+        return Some(s.cup);
+    }
+    Some(s.clamp_target(target))
+}
+pub(crate) fn golf_aim(g: &Game) -> Option<[f32; 2]> {
+    if let Some(t) = g.input.stick {
+        golf_target(g, t.at)
+    } else {
+        g.input.golf_cursor
+    }
+}
+fn shoot(g: &mut Game, target: [f32; 2]) {
+    if g.input.shot.is_none()
+        && let Some(state) = g.session.golf_state()
+        && state.can_shoot
+        && Vec2::from(target).distance(Vec2::from(state.ball)) > 0.06
+    {
+        g.start();
+        g.input.golf_cursor = None;
+        g.input.shot = Some(target);
+    }
+}
+fn dispatch(g: &mut Game, i: u8) {
+    if g.input.next.tile.is_none()
+        && let Some(board) = g.session.traffic_state()
+        && board.ready
+        && board.cars[i as usize].is_some()
+    {
+        g.start();
+        g.input.next.tile = Some(i);
     }
 }
 fn steer_boat(g: &mut Game, x: f32) {
@@ -496,7 +584,6 @@ pub fn step(
             AppLifecycle::Suspended | AppLifecycle::WillSuspend => {
                 *suspended = true;
                 interrupted = true;
-                g.updater.leave();
             }
             AppLifecycle::Running | AppLifecycle::WillResume => {
                 *suspended = false;
@@ -508,7 +595,6 @@ pub fn step(
     for e in ev.focus.read() {
         if !e.focused {
             interrupted = true;
-            g.updater.leave();
         } else {
             g.updater.resume();
         }
@@ -603,7 +689,33 @@ pub fn step(
                     .pairs_state()
                     .map(|b| (b.size, b.mask.trailing_zeros() as usize))
             });
-        if g.session.arena == Arena::IceCream {
+        if let Some(s) = g.session.golf_state() {
+            if s.can_shoot && g.input.stick.is_none() {
+                let mut p = Vec2::from(g.input.golf_cursor.unwrap_or(s.ball));
+                if x != 0. || y != 0. {
+                    p += Vec2::new(x, -y) * dt as f32 * 4.5;
+                    g.input.golf_cursor = Some(s.clamp_target(p.to_array()));
+                }
+                if keys.just_pressed(Space)
+                    && let Some(aim) = g.input.golf_cursor
+                {
+                    shoot(g, aim);
+                }
+            }
+        } else if let Some(board) = g.session.traffic_state() {
+            let dy = i32::from(keys.any_just_pressed([KeyS, ArrowDown]))
+                - i32::from(keys.any_just_pressed([KeyW, ArrowUp]));
+            if side != 0 || dy != 0 || keys.just_pressed(Space) {
+                let n = board.size;
+                let i = g.input.cursor.unwrap_or(0);
+                let col = (i % n).saturating_add_signed(side as isize).min(n - 1);
+                let row = (i / n).saturating_add_signed(dy as isize).min(n - 1);
+                g.input.cursor = Some(row * n + col);
+                if keys.just_pressed(Space) {
+                    dispatch(g, (row * n + col) as u8);
+                }
+            }
+        } else if g.session.arena == Arena::IceCream {
             if let Some(index) = [Digit1, Digit2, Digit3, Digit4]
                 .into_iter()
                 .position(|key| keys.just_pressed(key))
@@ -697,7 +809,18 @@ pub(super) fn advance(g: &mut Game, dt: f64) {
         while g.accumulator >= 1. / 60. && g.screen == Screen::Run {
             g.accumulator -= 1. / 60.;
             let mut input = g.input.take();
-            if let Some(s) = g.session.boat_state() {
+            if g.session.arena == Arena::MiniGolf {
+                input = if let Some([x, z]) = g.input.shot.take() {
+                    Input {
+                        tap: true,
+                        x,
+                        forward: z,
+                        ..default()
+                    }
+                } else {
+                    default()
+                };
+            } else if let Some(s) = g.session.boat_state() {
                 let dx = g.input.keys.x;
                 if dx != 0. && g.input.stick.is_none() && input.tile.is_none() {
                     input.tile = Some((s.boat * 100. + dx * 2.).round().clamp(0., 100.) as u8);

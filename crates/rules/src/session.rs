@@ -33,6 +33,8 @@ enum Course {
     Penguin(penguin::Penguin),
     Boat(boat::Boat),
     Cream(cream::Cream),
+    Golf(golf::Golf),
+    Traffic(traffic::Traffic),
 }
 
 #[derive(Clone, Debug)]
@@ -136,6 +138,8 @@ impl Session {
             ArenaId::IcePenguin => 1001 + 2 * variant as u64,
             ArenaId::RescueBoat => 1100 + 2 * variant as u64,
             ArenaId::IceCream => 1101 + 2 * variant as u64,
+            ArenaId::MiniGolf => 1200 + 2 * variant as u64,
+            ArenaId::TrafficJam => 1201 + 2 * variant as u64,
             _ => 78 + arena as u64 + 8 * variant as u64,
         };
         let round_seed = mix(seed, stream);
@@ -228,6 +232,14 @@ impl Session {
             ),
             ArenaId::RescueBoat => (Course::Boat(boat::Boat::new(ctx, &mut runners)), 55),
             ArenaId::IceCream => (Course::Cream(cream::Cream::new(ctx)), 55),
+            ArenaId::MiniGolf => (
+                Course::Golf(golf::Golf::new(ctx, &mut runners)),
+                ctx.choose(75, 65),
+            ),
+            ArenaId::TrafficJam => (
+                Course::Traffic(traffic::Traffic::new(ctx, &mut runners)),
+                ctx.choose(60, 50),
+            ),
             ArenaId::PowerGrid => (
                 Course::Circuit(circuit::Circuit::new(ctx, &mut runners)),
                 ctx.choose(75, 65),
@@ -348,9 +360,17 @@ impl Session {
         if self.outcome != RoundOutcome::Running {
             return;
         }
+        let bound = if self.arena == ArenaId::MiniGolf {
+            if !input.x.is_finite() || !input.forward.is_finite() {
+                input.tap = false;
+            }
+            golf::EDGE
+        } else {
+            1.
+        };
         for axis in [&mut input.x, &mut input.forward] {
             *axis = if axis.is_finite() {
-                axis.clamp(-1., 1.)
+                axis.clamp(-bound, bound)
             } else {
                 0.
             };
@@ -481,6 +501,16 @@ impl Session {
                 }
             }
             Course::Cream(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+            Course::Golf(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+            Course::Traffic(track) => {
                 for r in self.runners.iter_mut().filter(|r| r.active()) {
                     track.step(ctx, r, input);
                 }
@@ -686,6 +716,18 @@ impl Session {
         };
         Some(t.state(self.ctx(), &self.runners[0]))
     }
+    pub fn golf_state(&self) -> Option<GolfState> {
+        let Course::Golf(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
+    pub fn traffic_state(&self) -> Option<TrafficState> {
+        let Course::Traffic(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(self.ctx(), &self.runners[0]))
+    }
     pub fn pairs_state(&self) -> Option<PairsState> {
         let Course::Pairs(t) = &self.course else {
             return None;
@@ -776,6 +818,8 @@ impl Session {
             Course::Penguin(t) => t.hint(ctx, r),
             Course::Boat(t) => t.hint(ctx, r),
             Course::Cream(t) => t.hint(ctx, r),
+            Course::Golf(t) => t.hint(ctx, r),
+            Course::Traffic(t) => t.hint(ctx, r),
         }
     }
     pub fn parts(&self) -> Vec<Part> {
@@ -810,6 +854,8 @@ impl Session {
             Course::Penguin(t) => t.parts(ctx, r, parts),
             Course::Boat(t) => t.parts(ctx, r, parts),
             Course::Cream(t) => t.parts(ctx, r, parts),
+            Course::Golf(t) => t.parts(ctx, r, parts),
+            Course::Traffic(t) => t.parts(ctx, r, parts),
         }
     }
 }

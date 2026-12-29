@@ -13,6 +13,8 @@ mod cafe;
 pub(crate) use cafe::flavour_image;
 mod circuit;
 mod fire;
+mod golf;
+pub(crate) use golf::golf_flag;
 mod keeper;
 mod lander;
 mod maze;
@@ -27,6 +29,7 @@ mod tiles;
 mod toss;
 mod tower;
 mod track;
+mod traffic;
 mod treasure;
 
 pub(super) use rivals::rival_color;
@@ -66,6 +69,8 @@ enum Shape {
     Kiosk,
     Waffle,
     Scoop(u8),
+    Car(u8),
+    Pennant,
 }
 use Shape::*;
 struct Item {
@@ -589,6 +594,10 @@ pub fn setup(
     mesh.insert(Bay, meshes.add(rescue::bay()));
     mesh.insert(Canopy, meshes.add(rescue::canopy()));
     mesh.insert(Kiosk, meshes.add(cafe::kiosk()));
+    mesh.insert(Pennant, meshes.add(golf::pennant()));
+    for paint in 0..traffic::PAINTS.len() {
+        mesh.insert(Car(paint as u8), meshes.add(traffic::car(paint)));
+    }
     mesh.insert(Waffle, meshes.add(cafe::waffle()));
     for flavor in 0..4 {
         mesh.insert(Scoop(flavor), meshes.add(cafe::scoop(flavor)));
@@ -681,6 +690,14 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
             }
             ArenaId::RescueBoat => return Transform::from_xyz(0., 4.04, 8.25),
             ArenaId::IceCream => return Transform::from_xyz(0., 5.32, 7.24),
+            ArenaId::MiniGolf => {
+                return Transform::from_xyz(0., 8.48, 4.94).looking_at(v(0., 0., 0.65), Vec3::Y);
+            }
+            ArenaId::TrafficJam => {
+                let span = s.traffic_state().unwrap().size as f32 * rules::FLOOR_CELL;
+                return Transform::from_xyz(0., 0.98 * span, 0.43 * span)
+                    .looking_at(v(0., 0., 0.07 * span), Vec3::Y);
+            }
             ArenaId::SeaTreasure => {
                 let p = v(s.treasure_state().unwrap().magnet[0], 5.56, 0.);
                 return Transform::from_translation(p + v(0.3, 0.15, 6.1)).looking_at(p, Vec3::Y);
@@ -739,6 +756,10 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
         }
         ArenaId::IcePenguin => {
             return super::floor::View::circuit(g.area, s.penguin_state().unwrap().size).camera;
+        }
+        ArenaId::MiniGolf => return super::floor::View::golf(g.area).camera,
+        ArenaId::TrafficJam => {
+            return super::floor::View::circuit(g.area, s.traffic_state().unwrap().size).camera;
         }
         ArenaId::FireCrew | ArenaId::SeaTreasure | ArenaId::RescueBoat | ArenaId::IceCream => {
             return super::floor::View::treasure(g.area).camera;
@@ -863,6 +884,8 @@ pub fn draw(
             | ArenaId::IcePenguin
             | ArenaId::RescueBoat
             | ArenaId::IceCream
+            | ArenaId::MiniGolf
+            | ArenaId::TrafficJam
     );
     let aspect = g.area.size.x / g.area.size.y.max(1.);
     let sun = if slot.calm { 0. } else { g.clock };
@@ -922,6 +945,8 @@ pub fn draw(
                 | ArenaId::IcePenguin
                 | ArenaId::RescueBoat
                 | ArenaId::IceCream
+                | ArenaId::MiniGolf
+                | ArenaId::TrafficJam
         );
     f.scene = g.scene;
     let (mut tr, mut projection, mut msaa) = cam.into_inner();
@@ -1066,6 +1091,12 @@ pub fn draw(
         } else if s.arena == ArenaId::IceCream {
             cafe::draw(&mut b, &g);
             &[][..]
+        } else if s.arena == ArenaId::MiniGolf {
+            golf::draw(&mut b, &g);
+            &[][..]
+        } else if s.arena == ArenaId::TrafficJam {
+            traffic::draw(&mut b, &g);
+            &[][..]
         } else if s.arena == ArenaId::FindPairs {
             pairs::draw(&mut b, &g);
             &[][..]
@@ -1126,6 +1157,8 @@ pub fn draw(
                 | ArenaId::IcePenguin
                 | ArenaId::RescueBoat
                 | ArenaId::IceCream
+                | ArenaId::MiniGolf
+                | ArenaId::TrafficJam
         );
         if let Some(ghost) = &g.ghost
             && !individual

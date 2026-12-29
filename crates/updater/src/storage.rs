@@ -5,15 +5,17 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 const RECEIPT: &str = "ready.json";
+const PARTIAL: &str = "partial.json";
+const CHECKPOINT_BYTES: u64 = 2 * 1024 * 1024;
 const CHECK: &str = "check.json";
 pub(crate) const TTL: u64 = 24 * 60 * 60;
 pub(crate) const RESERVE: u64 = 32 * 1024 * 1024;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub(crate) struct Offer {
     pub selected: Selection,
     pub manifest: Manifest,
@@ -101,6 +103,78 @@ pub(crate) struct Ready {
     pub offer: Offer,
 }
 
+#[derive(Deserialize, Serialize)]
+pub(crate) struct Partial {
+    origin: String,
+    offer: Offer,
+    at: u64,
+    pub operation: u64,
+    pub bytes: u64,
+    hash: String,
+}
+
+/// Восстанавливаем только синхронизированный префикс. Завершение процесса
+/// между записью файла и сменой квитанции оставляет безопасный лишний хвост.
+pub(crate) struct Stage<'a> {
+    store: &'a Store,
+    file: File,
+    partial: Partial,
+    saved: u64,
+    sha: Sha256,
+}
+
+impl Stage<'_> {
+    pub(crate) fn bytes(&self) -> u64 {
+        self.partial.bytes
+    }
+
+    pub(crate) fn restart(&mut self) -> Result<(), String> {
+        self.file
+            .set_len(0)
+            .and_then(|_| self.file.rewind())
+            .map_err(|_| STORAGE)?;
+        self.sha = Sha256::new();
+        self.saved = 0;
+        self.partial.bytes = 0;
+        Ok(())
+    }
+
+    pub(crate) fn append(&mut self, chunk: &[u8]) -> Result<(), String> {
+        if chunk.len() as u64 > self.partial.offer.manifest.size_bytes - self.bytes() {
+            return Err(INVALID.into());
+        }
+        self.file.write_all(chunk).map_err(|_| STORAGE)?;
+        self.sha.update(chunk);
+        self.partial.bytes += chunk.len() as u64;
+        if self.saved == 0 || self.bytes() - self.saved >= CHECKPOINT_BYTES {
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn checkpoint(&mut self) -> Result<(), String> {
+        if self.saved != self.bytes() && self.bytes() < self.partial.offer.manifest.size_bytes {
+            self.file.sync_data().map_err(|_| STORAGE)?;
+            self.partial.hash = format!("{:x}", self.sha.clone().finalize());
+            self.store.write(PARTIAL, &self.partial)?;
+            self.saved = self.bytes();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Result<(), String> {
+        let hash = format!("{:x}", self.sha.finalize());
+        let offer = &self.partial.offer;
+        if self.partial.bytes != offer.manifest.size_bytes
+            || hash != offer.manifest.sha256
+            || !offer.selected.apk.matches(&hash)
+        {
+            return Err(INVALID.into());
+        }
+        self.file.sync_all().map_err(|_| STORAGE.to_string())
+    }
+}
+
 pub(crate) struct Store {
     files: PathBuf,
     cache: PathBuf,
@@ -174,6 +248,60 @@ impl Store {
         self.write(RECEIPT, ready)
     }
 
+    pub(crate) fn load_partial(&self, origin: &str, offer: &Offer, now: u64) -> Option<Partial> {
+        self.read::<Partial>(PARTIAL).filter(|p| {
+            p.origin == origin
+                && &p.offer == offer
+                && p.at <= now
+                && now - p.at < TTL
+                && (1..offer.manifest.size_bytes).contains(&p.bytes)
+                && self.part(p.operation).symlink_metadata().is_ok_and(|m| {
+                    m.is_file() && (p.bytes..=offer.manifest.size_bytes).contains(&m.len())
+                })
+        })
+    }
+
+    pub(crate) fn stage(
+        &self,
+        origin: &str,
+        offer: &Offer,
+        operation: u64,
+        now: u64,
+        resume: Option<Partial>,
+    ) -> Result<Stage<'_>, String> {
+        let mut sha = Sha256::new();
+        let partial = resume.unwrap_or_else(|| Partial {
+            origin: origin.into(),
+            offer: offer.clone(),
+            at: now,
+            operation,
+            bytes: 0,
+            hash: String::new(),
+        });
+        let mut file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(partial.bytes == 0)
+            .open(self.part(partial.operation))
+            .map_err(|_| STORAGE)?;
+        if partial.bytes > 0 {
+            let mut reader = (&mut file).take(partial.bytes);
+            if std::io::copy(&mut reader, &mut sha).map_err(|_| INVALID)? != partial.bytes
+                || format!("{:x}", sha.clone().finalize()) != partial.hash
+            {
+                return Err(INVALID.into());
+            }
+            file.set_len(partial.bytes).map_err(|_| STORAGE)?;
+        }
+        Ok(Stage {
+            store: self,
+            file,
+            saved: partial.bytes,
+            partial,
+            sha,
+        })
+    }
+
     pub(crate) fn apk(&self, id: u64) -> PathBuf {
         self.cache.join(format!("payload-{id}.apk"))
     }
@@ -183,9 +311,24 @@ impl Store {
     }
 
     pub(crate) fn cleanup(&self, retain: Option<u64>) {
+        self.cleanup_except(retain, None);
+    }
+
+    pub(crate) fn discard_partial(&self) {
+        if let Some(p) = self.read::<Partial>(PARTIAL) {
+            let _ = fs::remove_file(self.part(p.operation));
+        }
+        let _ = fs::remove_file(self.files.join(PARTIAL));
+    }
+
+    pub(crate) fn cleanup_except(&self, retain: Option<u64>, partial: Option<u64>) {
         if retain.is_none() {
             let _ = fs::remove_file(self.files.join(RECEIPT));
         }
+        if partial.is_none() {
+            let _ = fs::remove_file(self.files.join(PARTIAL));
+        }
+        let _ = fs::remove_file(self.files.join(format!("{PARTIAL}.tmp")));
         if let Ok(files) = fs::read_dir(&self.cache) {
             for entry in files.flatten() {
                 let name = entry.file_name();
@@ -198,7 +341,7 @@ impl Store {
                 let Ok(id) = number.parse::<u64>() else {
                     continue;
                 };
-                if ext == "part" || (ext == "apk" && retain != Some(id)) {
+                if (ext == "part" && partial != Some(id)) || (ext == "apk" && retain != Some(id)) {
                     let _ = fs::remove_file(entry.path());
                 }
             }

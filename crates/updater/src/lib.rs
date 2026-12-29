@@ -48,6 +48,10 @@ pub enum InstallStatus {
 /// Все вызовы идут из рабочего потока. Android проверяет статус сессии
 /// и реальный versionCode даже после замены APK с остановкой процесса.
 pub trait Platform: Send + Sync + 'static {
+    /// Only for a download explicitly started in the parents' screen.
+    fn download_progress(&self, _operation: u64, _done: u64, _total: u64) {}
+    fn download_finished(&self, _operation: u64) {}
+    fn notification_settings(&self) {}
     fn device(&self) -> Result<Device, String>;
     fn inspect(&self, apk: &Path) -> Result<Package, String>;
     fn can_install(&self) -> Result<bool, String>;

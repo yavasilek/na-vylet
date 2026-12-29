@@ -2,7 +2,8 @@
 [CmdletBinding(DefaultParameterSetName='Serve')]
 param(
     [Parameter(ParameterSetName='SelfTest')] [switch]$SelfTest,
-    [Parameter(ParameterSetName='RustCheck')] [switch]$RustCheck
+    [Parameter(ParameterSetName='RustCheck')] [switch]$RustCheck,
+    [Parameter(ParameterSetName='Serve')] [switch]$ExerciseDownload
 )
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Android-Environment.ps1"
@@ -23,7 +24,7 @@ try {
     & cargo xtask e2e-bundle $apk $payload
     if ($LASTEXITCODE) { throw 'Сборка локальной тестовой ленты не удалась.' }
     $port = if ($SelfTest) { 0 } elseif ($RustCheck) { 443 } else { 8443 }
-    $mode = if ($SelfTest) { 'check' } elseif ($RustCheck) { 'rust' } else { 'serve' }
+    $mode = if ($SelfTest) { 'check' } elseif ($RustCheck) { 'rust' } elseif ($ExerciseDownload) { 'interrupt' } else { 'serve' }
     if ($RustCheck) {
         $env:NAVYLET_E2E_ORIGIN = 'https://localhost'
         $env:NAVYLET_E2E_CA_PEM = [IO.File]::ReadAllText($keys.Ca)

@@ -37,7 +37,7 @@ try {
             $certs = Initialize-NaVyletTestCertificates
             $env:NAVYLET_E2E_SIGNER_SHA256 = [IO.File]::ReadAllText($certs.Pin)
             $env:NAVYLET_E2E_CA_PEM = [IO.File]::ReadAllText($certs.Ca)
-            $env:NAVYLET_E2E_ORIGIN = 'https://localhost'
+            $env:NAVYLET_E2E_ORIGIN = 'https://localhost:8443'
             $env:NAVYLET_TEST_VERSION = $TestVersion
             $native += @('--features', 'e2e')
             $gradleArgs += "-PtestVersion=$TestVersion"

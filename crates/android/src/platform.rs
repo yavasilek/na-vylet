@@ -99,6 +99,22 @@ pub fn vibrate() {
 pub struct AndroidPlatform;
 
 impl Platform for AndroidPlatform {
+    fn download_progress(&self, operation: u64, done: u64, total: u64) {
+        // Android may decline a foreground launch. The transfer remains
+        // owned by the updater worker and can finish while the game is open.
+        let _ = bridge(json!({
+            "cmd": "download_progress", "op": operation.to_string(), "done": done, "total": total
+        }));
+    }
+
+    fn download_finished(&self, operation: u64) {
+        let _ = bridge(json!({"cmd": "download_finished", "op": operation.to_string()}));
+    }
+
+    fn notification_settings(&self) {
+        let _ = bridge(json!({"cmd": "notification_settings"}));
+    }
+
     fn device(&self) -> Result<Device, String> {
         serde_json::from_str(&bridge(json!({"cmd": "device"}))?)
             .map_err(|_| "Не удалось прочитать данные устройства.".into())

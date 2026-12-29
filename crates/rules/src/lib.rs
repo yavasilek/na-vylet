@@ -90,11 +90,13 @@ pub enum ArenaId {
     IcePenguin,
     RescueBoat,
     IceCream,
+    MiniGolf,
+    TrafficJam,
 }
 
-pub const ARENAS: [ArenaId; 22] = ArenaId::ALL;
+pub const ARENAS: [ArenaId; 24] = ArenaId::ALL;
 impl ArenaId {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 24] = [
         Self::LavaRise,
         Self::MemoryBridge,
         Self::SweepFinal,
@@ -117,6 +119,8 @@ impl ArenaId {
         Self::IcePenguin,
         Self::RescueBoat,
         Self::IceCream,
+        Self::MiniGolf,
+        Self::TrafficJam,
     ];
     pub fn title(self) -> &'static str {
         [
@@ -142,6 +146,8 @@ impl ArenaId {
             "Пингвин на льду",
             "Спасательный катер",
             "Кафе-мороженое",
+            "Мини-гольф",
+            "Час пик",
         ][self as usize]
     }
     pub fn id(self) -> &'static str {
@@ -168,6 +174,8 @@ impl ArenaId {
             "ice_penguin",
             "rescue_boat",
             "ice_cream",
+            "mini_golf",
+            "traffic_jam",
         ][self as usize]
     }
     pub fn variants(self) -> [&'static str; 3] {
@@ -194,6 +202,8 @@ impl ArenaId {
             ["Бухта", "Пролив", "Острова"],
             ["Штиль", "Ветер", "Посылки"],
             ["Два шарика", "Три шарика", "Ассорти"],
+            ["Лужайка", "Бортик", "Зигзаг"],
+            ["Улица", "Квартал", "Развязка"],
         ][self as usize]
     }
 }
@@ -202,6 +212,7 @@ impl ArenaId {
 #[serde(default)]
 pub struct Input {
     pub held: bool,
+    /// For mini-golf a tap carries the destination in world X and Z.
     pub x: f32,
     pub forward: f32,
     pub tap: bool,
@@ -210,6 +221,7 @@ pub struct Input {
     /// Floor, card or circuit tile (row-major), balloon, star, or 8 for the star portal.
     /// Also a window (row-major) or penguin direction (clockwise from up).
     /// Boat destination in percent (0..=100) or selected flavour (0..=3).
+    /// For traffic this is the car's cell in row-major order.
     pub tile: Option<u8>,
 }
 /// Box in world coordinates. Disc is a vertical cylinder, yaw is a Y rotation
@@ -247,6 +259,10 @@ mod boat;
 mod cream;
 pub use boat::BoatState;
 pub use cream::CreamState;
+mod golf;
+mod traffic;
+pub use golf::GolfState;
+pub use traffic::TrafficState;
 mod circuit;
 pub use circuit::CircuitState;
 mod lander;
@@ -334,6 +350,8 @@ pub struct Runner {
     penguin: penguin::Motion,
     boat: boat::Motion,
     cream: cream::Motion,
+    golf: golf::Motion,
+    traffic: traffic::Motion,
     treasure: treasure::Motion,
 }
 impl Runner {
@@ -353,6 +371,8 @@ impl Runner {
             .max(self.penguin.collected)
             .max(self.boat.saved)
             .max(self.cream.served)
+            .max(self.golf.completed)
+            .max(self.traffic.cleared)
     }
     fn new(id: u8, ctx: Context) -> Self {
         Self {
