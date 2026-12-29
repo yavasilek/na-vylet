@@ -47,6 +47,7 @@ pub(crate) enum Event {
 
 pub(crate) struct Signal {
     pub id: u64,
+    pub saved: u64,
     pub cancel: Arc<Cancellation>,
     pub sender: mpsc::Sender<(u64, Event)>,
 }
@@ -292,7 +293,7 @@ impl Service {
         };
         let mut last = stage.bytes();
         signal.cancel.check()?;
-        if last > 0 {
+        if signal.saved != last {
             progress(last);
         }
         let mut retries = 0;

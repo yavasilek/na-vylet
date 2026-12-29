@@ -75,19 +75,30 @@ impl Updater {
         }
         let id = next_id();
         let cancel = Arc::new(Cancellation::default());
-        let signal = Signal {
-            id,
-            cancel: cancel.clone(),
-            sender: self.sender.clone(),
-        };
         self.active = Some(Active {
             id,
-            cancel,
+            cancel: cancel.clone(),
             network: matches!(job, Job::Check | Job::Download(_)),
         });
+        // Keep the saved amount visible while rehashing a partial APK.
+        // The worker corrects it if the file vanished or the server sends 200.
+        let saved = match (&self.state, &job) {
+            (State::Paused(current, bytes), Job::Download(offer))
+                if Arc::ptr_eq(current, offer) =>
+            {
+                *bytes
+            }
+            _ => 0,
+        };
+        let signal = Signal {
+            id,
+            saved,
+            cancel,
+            sender: self.sender.clone(),
+        };
         self.state = match &job {
             Job::Check => State::Checking,
-            Job::Download(o) => State::Downloading(0, o.manifest.size_bytes),
+            Job::Download(o) => State::Downloading(saved, o.manifest.size_bytes),
             Job::Install(_) => State::Verifying,
             Job::Settings(_) => {
                 self.opening_settings = true;
@@ -107,6 +118,13 @@ impl Updater {
                         service
                             .platform
                             .download_progress(id, 0, offer.manifest.size_bytes);
+                        if saved != 0 {
+                            service.platform.download_progress(
+                                id,
+                                saved,
+                                offer.manifest.size_bytes,
+                            );
+                        }
                     }
                     service.execute(job, &signal)
                 }))

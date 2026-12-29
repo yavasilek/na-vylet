@@ -53,6 +53,18 @@ fn paused(rig: &Rig) -> Updater {
 }
 
 #[test]
+fn continue_preserves_the_displayed_checkpoint_before_the_worker_responds() {
+    let rig = Rig::new();
+    drop(paused(&rig));
+    let mut u = rig.updater();
+    rig.http.enqueue(remaining(PREFIX));
+    u.act(Action::Download);
+    assert_eq!(u.progress(), Some((PREFIX * 100 / APK.len()) as u8));
+    settle(&mut u);
+    assert!(matches!(u.state, State::Ready(_)));
+}
+
+#[test]
 fn transient_errors_resume_from_latest_byte_through_validated_redirects() {
     let rig = Rig::new();
     let mut u = rig.offered();
