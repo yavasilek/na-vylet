@@ -431,6 +431,8 @@ mod tests {
             (Arena::TrafficJam, Level::Rookie, true, 840),
             (Arena::FlowerTrail, Level::Rookie, false, 1140),
             (Arena::FruitRush, Level::Pro, true, 900),
+            (Arena::LightBeam, Level::Rookie, true, 792),
+            (Arena::CrystalBounce, Level::Pro, false, 1199),
         ];
         for (arena, level, help, ticks) in records {
             let slot = game.store.edit();
@@ -479,6 +481,7 @@ mod tests {
         assert_eq!(record_range(2, 22), 20..22);
         assert_eq!(record_range(2, 24), 20..24);
         assert_eq!(record_range(2, 26), 20..26);
+        assert_eq!(record_range(2, 28), 20..28);
         for total in 1_usize..=60 {
             let pages = total.div_ceil(PER_PAGE);
             let indices: Vec<_> = (0..pages)
@@ -617,8 +620,8 @@ mod tests {
                     label("Рекорд");
                 }
                 label("Назад");
-                if count() == 26 {
-                    for (i, title) in ["1–10", "11–20", "21–26"].into_iter().enumerate() {
+                if count() == 28 {
+                    for (i, title) in ["1–10", "11–20", "21–28"].into_iter().enumerate() {
                         let tab = label(title);
                         let delta = i as i8 - page as i8;
                         assert!(

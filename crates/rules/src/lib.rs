@@ -94,11 +94,13 @@ pub enum ArenaId {
     TrafficJam,
     FlowerTrail,
     FruitRush,
+    LightBeam,
+    CrystalBounce,
 }
 
-pub const ARENAS: [ArenaId; 26] = ArenaId::ALL;
+pub const ARENAS: [ArenaId; 28] = ArenaId::ALL;
 impl ArenaId {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 28] = [
         Self::LavaRise,
         Self::MemoryBridge,
         Self::SweepFinal,
@@ -125,6 +127,8 @@ impl ArenaId {
         Self::TrafficJam,
         Self::FlowerTrail,
         Self::FruitRush,
+        Self::LightBeam,
+        Self::CrystalBounce,
     ];
     pub fn title(self) -> &'static str {
         [
@@ -154,6 +158,8 @@ impl ArenaId {
             "Час пик",
             "Цветочная тропа",
             "Фруктовый сад",
+            "Луч маяка",
+            "Кристальный отскок",
         ][self as usize]
     }
     pub fn id(self) -> &'static str {
@@ -184,6 +190,8 @@ impl ArenaId {
             "traffic_jam",
             "flower_trail",
             "fruit_rush",
+            "light_beam",
+            "crystal_bounce",
         ][self as usize]
     }
     pub fn variants(self) -> [&'static str; 3] {
@@ -214,6 +222,8 @@ impl ArenaId {
             ["Улица", "Квартал", "Развязка"],
             ["Лужайка", "Ручей", "Клумба"],
             ["Яблоки", "Дуэты", "Шишки"],
+            ["Залив", "Скалы", "Огоньки"],
+            ["Россыпь", "Броня", "Рикошет"],
         ][self as usize]
     }
 }
@@ -233,6 +243,7 @@ pub struct Input {
     /// Boat destination in percent (0..=100) or selected flavour (0..=3).
     /// Traffic or flower cell in row-major order. For the orchard,
     /// a fruit index or 0x80 | a mask of the crossed fruit slots.
+    /// Lighthouse mirror cell or a paddle destination in percent (0..=100).
     pub tile: Option<u8>,
 }
 /// Box in world coordinates. Disc is a vertical cylinder, yaw is a Y rotation
@@ -278,6 +289,10 @@ mod fruit;
 mod trail;
 pub use fruit::{Fruit, FruitState};
 pub use trail::TrailState;
+mod beacon;
+mod crystal;
+pub use beacon::BeaconState;
+pub use crystal::{CrystalBlock, CrystalState};
 mod circuit;
 pub use circuit::CircuitState;
 mod lander;
@@ -369,6 +384,8 @@ pub struct Runner {
     traffic: traffic::Motion,
     trail: trail::Motion,
     fruit: fruit::Motion,
+    beacon: beacon::Motion,
+    crystal: crystal::Motion,
     treasure: treasure::Motion,
 }
 impl Runner {
@@ -392,6 +409,8 @@ impl Runner {
             .max(self.traffic.cleared)
             .max(self.trail.best)
             .max(self.fruit.collected)
+            .max(self.beacon.best)
+            .max(self.crystal.broken)
     }
     fn new(id: u8, ctx: Context) -> Self {
         Self {

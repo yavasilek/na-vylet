@@ -21,7 +21,7 @@ fn shortcut_opens_the_last_row_without_starting_a_race() {
             assert_eq!(g.screen, Screen::Home);
             assert_eq!(g.scroll, hud.max_scroll);
             let bottom = buttons(&g);
-            for arena in [Arena::FlowerTrail, Arena::FruitRush] {
+            for arena in [Arena::LightBeam, Arena::CrystalBounce] {
                 let act = Act::Go(Screen::Select(arena));
                 let at = center(&bottom, act);
                 assert_eq!(bottom.hit(at), Some(act));
@@ -58,19 +58,19 @@ fn new_badges_follow_each_profiles_medals() {
             })
             .collect::<Vec<_>>()
     };
-    assert_eq!(badges(&g), [Arena::FlowerTrail, Arena::FruitRush]);
+    assert_eq!(badges(&g), [Arena::LightBeam, Arena::CrystalBounce]);
     g.store
         .edit()
         .best
-        .insert("flower_trail/start/help".into(), 751);
-    assert_eq!(badges(&g), [Arena::FruitRush]);
+        .insert("light_beam/start/help".into(), 751);
+    assert_eq!(badges(&g), [Arena::CrystalBounce]);
     g.store
         .edit()
         .best
-        .insert("fruit_rush/pro/normal".into(), 477);
+        .insert("crystal_bounce/pro/normal".into(), 477);
     assert!(badges(&g).is_empty());
     g.store.data.active = 1;
-    assert_eq!(badges(&g), [Arena::FlowerTrail, Arena::FruitRush]);
+    assert_eq!(badges(&g), [Arena::LightBeam, Arena::CrystalBounce]);
 }
 
 #[test]
@@ -97,6 +97,8 @@ fn newest_records_are_one_tap_away_on_both_screen_orientations() {
             Arena::TrafficJam,
             Arena::FlowerTrail,
             Arena::FruitRush,
+            Arena::LightBeam,
+            Arena::CrystalBounce,
         ] {
             assert!(canvas.layers.iter().any(|layer| matches!(
                 &layer.paint, Paint::Label(text, ..) if text == arena.title()

@@ -45,7 +45,7 @@ pub enum SoundMode {
 }
 
 // Both profile schemas use ArenaId as an array index. New arenas go at the end.
-const PREVIOUS_ARENA_COUNTS: &[usize] = &[8, 10, 12, 14, 16, 18, 20, 22, 24];
+const PREVIOUS_ARENA_COUNTS: &[usize] = &[8, 10, 12, 14, 16, 18, 20, 22, 24, 26];
 const ARENA_COUNT: usize = ArenaId::ALL.len();
 
 fn known_counts(len: usize) -> bool {
@@ -1090,6 +1090,46 @@ mod tests {
         }
     }
     #[test]
+    fn twenty_six_arena_upgrade_keeps_each_profile_and_both_timers() {
+        for schema in [1, 2] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut old = serde_json::to_value(Data::default()).unwrap();
+            old["schema"] = schema.into();
+            old["active"] = 1.into();
+            old["serial"] = 125.into();
+            for i in 0..2 {
+                let slot = &mut old["slots"][i];
+                slot["defeats"] = serde_json::json!(vec![i + 1; 26]);
+                slot["look"]["color_index"] = (i + 2).into();
+                slot["cups"] = (i + 3).into();
+                for arena in &ArenaId::ALL[..26] {
+                    slot["best"][format!("{}/start/normal", arena.id())] = (930 + i).into();
+                }
+                for (suffix, timer) in [("", true), ("/untimed", false)] {
+                    slot["ghosts"][format!("fruit_rush/start/normal/1{suffix}")] = serde_json::json!({
+                        "version":1,"arena":"fruit_rush","difficulty":"rookie","seed":34+i,
+                        "variant":1,"assistance":false,"ticks":9,"timer":timer,
+                        "samples":[[0,0,0],[0,0,3],[0,0,6],[0,0,9]],"hit_ticks":[3,6,9]
+                    });
+                }
+            }
+            let bytes = serde_json::to_vec(&old).unwrap();
+            fs::write(dir.path().join("profiles.json"), &bytes).unwrap();
+            let mut store = Store::load(dir.path().to_owned(), 2);
+            assert!(store.warning.is_none());
+            assert_eq!(store.data.active, 1);
+            for (i, slot) in store.data.slots.iter().enumerate() {
+                check_counts(slot, &[i as u8 + 1; 26]);
+                assert_eq!(slot.medals(), 26);
+                assert_eq!(slot.look.color_index as usize, i + 2);
+                assert_eq!(slot.cups as usize, i + 3);
+                assert!(!slot.won(ArenaId::LightBeam) && !slot.won(ArenaId::CrystalBounce));
+                assert_eq!(slot.ghosts.len(), 2);
+            }
+            check_replays_and_backup(&mut store, &old, &bytes);
+        }
+    }
+    #[test]
     fn new_arenas_extend_the_saved_order_and_keep_the_visor() {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::load(dir.path().to_owned(), 2);
@@ -1121,6 +1161,8 @@ mod tests {
             "traffic_jam",
             "flower_trail",
             "fruit_rush",
+            "light_beam",
+            "crystal_bounce",
         ];
         assert_eq!(ARENA_COUNT, ids.len());
         for (i, arena) in ArenaId::ALL.into_iter().enumerate() {
@@ -1164,7 +1206,7 @@ mod tests {
         let path = dir.path().join("profiles.json");
         let mut store = Store::load(dir.path().to_owned(), 2);
         assert!(store.save());
-        for len in [9, 11, 13, 15, 17, 19, 21, 23, 25, ARENA_COUNT + 1] {
+        for len in [9, 11, 13, 15, 17, 19, 21, 23, 25, 27, ARENA_COUNT + 1] {
             let mut file = serde_json::to_value(&store.data).unwrap();
             file["slots"][1]["defeats"] = serde_json::json!(vec![1; len]);
             let bytes = serde_json::to_vec(&file).unwrap();

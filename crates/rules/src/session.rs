@@ -37,6 +37,8 @@ enum Course {
     Traffic(traffic::Traffic),
     Trail(trail::Trail),
     Fruit(fruit::Orchard),
+    Beacon(beacon::Beacon),
+    Crystal(crystal::Crystal),
 }
 
 #[derive(Clone, Debug)]
@@ -144,6 +146,8 @@ impl Session {
             ArenaId::TrafficJam => 1201 + 2 * variant as u64,
             ArenaId::FlowerTrail => 1300 + 2 * variant as u64,
             ArenaId::FruitRush => 1301 + 2 * variant as u64,
+            ArenaId::LightBeam => 1400 + 2 * variant as u64,
+            ArenaId::CrystalBounce => 1401 + 2 * variant as u64,
             _ => 78 + arena as u64 + 8 * variant as u64,
         };
         let round_seed = mix(seed, stream);
@@ -249,6 +253,11 @@ impl Session {
                 ctx.choose(75, 65),
             ),
             ArenaId::FruitRush => (Course::Fruit(fruit::Orchard::new(ctx)), 50),
+            ArenaId::LightBeam => (Course::Beacon(beacon::Beacon::new(ctx)), ctx.choose(65, 55)),
+            ArenaId::CrystalBounce => (
+                Course::Crystal(crystal::Crystal::new(ctx)),
+                ctx.choose(65, 60),
+            ),
             ArenaId::PowerGrid => (
                 Course::Circuit(circuit::Circuit::new(ctx, &mut runners)),
                 ctx.choose(75, 65),
@@ -529,6 +538,16 @@ impl Session {
                     track.step(ctx, r, input);
                 }
             }
+            Course::Beacon(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
+            Course::Crystal(track) => {
+                for r in self.runners.iter_mut().filter(|r| r.active()) {
+                    track.step(ctx, r, input);
+                }
+            }
             Course::Fruit(track) => {
                 for r in self.runners.iter_mut().filter(|r| r.active()) {
                     track.step(ctx, r, input);
@@ -753,6 +772,18 @@ impl Session {
         };
         Some(t.state(self.ctx(), &self.runners[0]))
     }
+    pub fn beacon_state(&self) -> Option<BeaconState> {
+        let Course::Beacon(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(&self.runners[0], self.ctx()))
+    }
+    pub fn crystal_state(&self) -> Option<CrystalState> {
+        let Course::Crystal(t) = &self.course else {
+            return None;
+        };
+        Some(t.state(&self.runners[0], self.ctx()))
+    }
     pub fn fruit_state(&self) -> Option<FruitState> {
         let Course::Fruit(t) = &self.course else {
             return None;
@@ -853,6 +884,8 @@ impl Session {
             Course::Traffic(t) => t.hint(ctx, r),
             Course::Trail(t) => t.hint(ctx, r),
             Course::Fruit(t) => t.hint(ctx, r),
+            Course::Beacon(t) => t.hint(ctx, r),
+            Course::Crystal(t) => t.hint(ctx, r),
         }
     }
     pub fn parts(&self) -> Vec<Part> {
@@ -891,6 +924,8 @@ impl Session {
             Course::Traffic(t) => t.parts(ctx, r, parts),
             Course::Trail(t) => t.parts(ctx, r, parts),
             Course::Fruit(t) => t.parts(ctx, r, parts),
+            Course::Beacon(t) => t.parts(ctx, r, parts),
+            Course::Crystal(t) => t.parts(ctx, r, parts),
         }
     }
 }

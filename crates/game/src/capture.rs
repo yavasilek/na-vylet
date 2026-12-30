@@ -46,6 +46,37 @@ pub fn add(app: &mut App) {
     }
 }
 
+// Pose the actual simulation for screenshots. Leave the last turn for the player.
+fn light_pose(s: &mut Session) {
+    if s.arena == Arena::LightBeam {
+        for _ in 0..25 {
+            let Some(tile) = s.beacon_state().unwrap().target else {
+                break;
+            };
+            let mut next = s.clone();
+            next.step(Input {
+                tile: Some(tile),
+                ..default()
+            });
+            if next.beacon_state().unwrap().solved {
+                break;
+            }
+            *s = next;
+        }
+    } else {
+        for _ in 0..90 {
+            let state = s.crystal_state().unwrap();
+            if state.ball[1] < -0.45 || state.broken > 0 {
+                break;
+            }
+            s.step(Input {
+                tile: Some(state.target),
+                ..default()
+            });
+        }
+    }
+}
+
 fn garden_pose(s: &mut Session) {
     if let Some(t) = s.trail_state() {
         for _ in 0..t.total / 2 {
@@ -224,6 +255,12 @@ fn record(
         "fruit",
         "fruit-duo",
         "fruit-cones",
+        "beacon",
+        "beacon-rocks",
+        "beacon-help",
+        "crystal",
+        "crystal-armor",
+        "crystal-bounce",
     ];
     let end = if run.thumbs {
         Arena::ALL.len() as u32
@@ -319,6 +356,10 @@ fn record(
     if run.thumbs {
         if frame == 0 {
             g.session = Session::training(Arena::ALL[n as usize], Level::Rookie, 27, 0);
+            if matches!(g.session.arena, Arena::LightBeam | Arena::CrystalBounce) {
+                g.session = Session::training(g.session.arena, Level::Rookie, 27, 2);
+                light_pose(&mut g.session);
+            }
             if matches!(g.session.arena, Arena::FlowerTrail | Arena::FruitRush) {
                 let is_fruit = g.session.arena == Arena::FruitRush;
                 g.session = Session::training(
@@ -897,6 +938,26 @@ fn record(
                 g.go(Screen::Records(Level::Rookie, false));
                 g.act(Act::Page(2));
             }
+            90..=95 => {
+                let arena = if n < 93 {
+                    Arena::LightBeam
+                } else {
+                    Arena::CrystalBounce
+                };
+                let variant = (n % 3) as u8;
+                let level = if variant == 0 {
+                    Level::Rookie
+                } else {
+                    Level::Pro
+                };
+                g.session = Session::training(arena, level, 27, variant);
+                g.session.set_assistance(variant == 2);
+                g.ready();
+                if variant != 0 {
+                    g.start();
+                    light_pose(&mut g.session);
+                }
+            }
             84..=89 => {
                 let arena = if n < 87 {
                     Arena::FlowerTrail
@@ -957,7 +1018,7 @@ fn record(
             _ => {}
         }
     }
-    if (24..=89).contains(&n) {
+    if (24..modes.len() as u32).contains(&n) {
         // Cancel this frame's dt before the input system advances the clock.
         g.accumulator = -time.delta_secs_f64();
     }

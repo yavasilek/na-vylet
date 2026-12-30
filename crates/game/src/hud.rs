@@ -4,6 +4,7 @@ mod carnival;
 mod challenges;
 mod coast;
 mod garden;
+mod light;
 mod park;
 mod penta;
 mod reaction;
@@ -416,13 +417,13 @@ impl Canvas<'_> {
                 0.,
             );
             self.text(
-                rect(tx, ty - cw * 0.275 + 2., cw - 5., 38.),
+                rect(tx, ty - cw * 0.275 + 2., cw - 20., 38.),
                 a.title(),
                 16.,
                 WHITE,
             );
             self.hits.push((card, Act::Go(Screen::Select(a))));
-            if matches!(a, Arena::FlowerTrail | Arena::FruitRush) && !p.won(a) {
+            if matches!(a, Arena::LightBeam | Arena::CrystalBounce) && !p.won(a) {
                 let badge = rect(card.min.x + 42., card.max.y - 19., 66., 23.);
                 self.panel(badge, GOLD, 8.);
                 self.text(badge, "НОВОЕ", 13., NAVY);
@@ -500,6 +501,14 @@ impl Canvas<'_> {
         let minimal = g.area.size.y < 550.;
         if let Some(state) = s.trail_state() {
             self.trail(state, ready);
+            return;
+        }
+        if let Some(state) = s.beacon_state() {
+            self.beacon(&state, ready);
+            return;
+        }
+        if let Some(state) = s.crystal_state() {
+            self.crystal(&state, ready);
             return;
         }
         if let Some(state) = s.fruit_state() {
@@ -728,6 +737,8 @@ impl Canvas<'_> {
                     | Arena::TrafficJam
                     | Arena::FlowerTrail
                     | Arena::FruitRush
+                    | Arena::LightBeam
+                    | Arena::CrystalBounce
             )
         {
             let banner = rect(x, 64., 308., 62.);
@@ -746,6 +757,8 @@ impl Canvas<'_> {
                     Arena::TrafficJam => "Парковка свободна!",
                     Arena::FlowerTrail => "Полянка цветёт!",
                     Arena::FruitRush => "Урожай собран!",
+                    Arena::LightBeam => "Корабль нашёл путь!",
+                    Arena::CrystalBounce => "Поле очищено!",
                     _ => "Мягкая посадка!",
                 },
                 26.,
@@ -1271,6 +1284,13 @@ impl Canvas<'_> {
                     format!("Цветы  {}/{}", state.count, state.total)
                 } else if lost && let Some(state) = s.fruit_state() {
                     format!("Фрукты  {}/{}", state.collected, state.total)
+                } else if lost && let Some(state) = s.beacon_state() {
+                    format!(
+                        "Свет  {}/{}   ·   Ходов {}",
+                        state.score, state.total, state.moves
+                    )
+                } else if lost && let Some(state) = s.crystal_state() {
+                    format!("Кристаллы  {}/{}", state.broken, state.total)
                 } else if lost && let Some(state) = s.golf_state() {
                     format!(
                         "Лунки  {}/{}   •   Удары  {}",
@@ -1423,6 +1443,9 @@ impl Canvas<'_> {
                             Arena::TrafficJam => "Выбери машину со свободным выездом",
                             Arena::FlowerTrail => "Нажми на цветок, чтобы вернуться",
                             Arena::FruitRush => "Собери несколько плодов за взмах",
+                            Arena::LightBeam if s.variant == 2 => "Направь луч через все буйки",
+                            Arena::LightBeam => "Поверни зеркало на пути луча",
+                            Arena::CrystalBounce => "Край платформы меняет угол отскока",
                         }
                     } else if s.outcome == Outcome::Champion && stage() >= 3 {
                         "Кубок добавлен в профиль"
@@ -1644,6 +1667,7 @@ mod tests {
     mod challenges;
     mod coast;
     mod garden;
+    mod light;
     mod park;
     mod reaction;
     mod rescue;
@@ -1690,7 +1714,7 @@ mod tests {
     }
     fn tap(g: &mut Game, act: Act) {
         let ui = buttons(g);
-        let p = center(&ui, act);
+        let p = g.area.origin + center(&ui, act) * g.area.scale;
         pointer(g, &ui, 12, p, Started);
         pointer(g, &ui, 12, p, Ended);
     }

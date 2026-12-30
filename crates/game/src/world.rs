@@ -9,9 +9,11 @@ use std::{
 
 mod balloons;
 mod batch;
+mod beacon;
 mod cafe;
 pub(crate) use cafe::flavour_image;
 mod circuit;
+mod crystal;
 mod fire;
 mod fruit;
 mod golf;
@@ -79,6 +81,11 @@ enum Shape {
     Apple,
     Pear,
     PineCone,
+    Lagoon,
+    Lighthouse,
+    Sailboat,
+    Cavern,
+    Gem(u8),
 }
 use Shape::*;
 struct Item {
@@ -611,6 +618,13 @@ pub fn setup(
     mesh.insert(Apple, meshes.add(fruit::apple()));
     mesh.insert(Pear, meshes.add(fruit::pear()));
     mesh.insert(PineCone, meshes.add(fruit::cone()));
+    mesh.insert(Lagoon, meshes.add(beacon::lagoon()));
+    mesh.insert(Lighthouse, meshes.add(beacon::lighthouse()));
+    mesh.insert(Sailboat, meshes.add(beacon::sailboat()));
+    mesh.insert(Cavern, meshes.add(crystal::cavern()));
+    for i in 0..crystal::COLORS {
+        mesh.insert(Gem(i), meshes.add(crystal::gem(i)));
+    }
     for paint in 0..traffic::PAINTS.len() {
         mesh.insert(Car(paint as u8), meshes.add(traffic::car(paint)));
     }
@@ -720,6 +734,14 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
                     .looking_at(v(0., 0., 0.096 * span), Vec3::Y);
             }
             ArenaId::FruitRush => return Transform::from_xyz(0., 4.4, 6.7),
+            ArenaId::LightBeam => {
+                let span = s.beacon_state().unwrap().size as f32 * rules::FLOOR_CELL;
+                return Transform::from_xyz(0., span * 0.95, span * 0.52)
+                    .looking_at(v(0., 0., span * 0.095), Vec3::Y);
+            }
+            ArenaId::CrystalBounce => {
+                return Transform::from_xyz(0., 8.14, 4.14).looking_at(v(0., 0., 0.56), Vec3::Y);
+            }
             ArenaId::SeaTreasure => {
                 let p = v(s.treasure_state().unwrap().magnet[0], 5.56, 0.);
                 return Transform::from_translation(p + v(0.3, 0.15, 6.1)).looking_at(p, Vec3::Y);
@@ -787,6 +809,10 @@ fn camera(g: &Game, pos: Vec3, aspect: f32, parts: &[Part]) -> Transform {
             return super::floor::View::circuit(g.area, s.trail_state().unwrap().size).camera;
         }
         ArenaId::FruitRush => return super::floor::View::fruit(g.area).camera,
+        ArenaId::LightBeam => {
+            return super::floor::View::circuit(g.area, s.beacon_state().unwrap().size).camera;
+        }
+        ArenaId::CrystalBounce => return super::floor::View::golf(g.area).camera,
         ArenaId::FireCrew | ArenaId::SeaTreasure | ArenaId::RescueBoat | ArenaId::IceCream => {
             return super::floor::View::treasure(g.area).camera;
         }
@@ -911,6 +937,8 @@ pub fn draw(
             | ArenaId::TrafficJam
             | ArenaId::FlowerTrail
             | ArenaId::FruitRush
+            | ArenaId::LightBeam
+            | ArenaId::CrystalBounce
     );
     let aspect = g.area.size.x / g.area.size.y.max(1.);
     let sun = if slot.calm { 0. } else { g.clock };
@@ -974,6 +1002,8 @@ pub fn draw(
                 | ArenaId::TrafficJam
                 | ArenaId::FlowerTrail
                 | ArenaId::FruitRush
+                | ArenaId::LightBeam
+                | ArenaId::CrystalBounce
         );
     f.scene = g.scene;
     let (mut tr, mut projection, mut msaa) = cam.into_inner();
@@ -1130,6 +1160,12 @@ pub fn draw(
         } else if s.arena == ArenaId::FruitRush {
             fruit::draw(&mut b, &g);
             &[][..]
+        } else if s.arena == ArenaId::LightBeam {
+            beacon::draw(&mut b, &g);
+            &[][..]
+        } else if s.arena == ArenaId::CrystalBounce {
+            crystal::draw(&mut b, &g);
+            &[][..]
         } else if s.arena == ArenaId::FindPairs {
             pairs::draw(&mut b, &g);
             &[][..]
@@ -1209,6 +1245,8 @@ pub fn draw(
                 | ArenaId::TrafficJam
                 | ArenaId::FlowerTrail
                 | ArenaId::FruitRush
+                | ArenaId::LightBeam
+                | ArenaId::CrystalBounce
         );
         if let Some(ghost) = &g.ghost
             && !individual

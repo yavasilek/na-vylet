@@ -152,6 +152,7 @@ fn start_only(g: &Game) -> bool {
                 | Arena::GoalKeeper
                 | Arena::TowerStack
                 | Arena::FruitRush
+                | Arena::CrystalBounce
         )
 }
 pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: TouchPhase) {
@@ -206,6 +207,8 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         | Arena::RescueBoat
                         | Arena::MiniGolf
                         | Arena::TrafficJam
+                        | Arena::LightBeam
+                        | Arena::CrystalBounce
                         | Arena::FlowerTrail
                         | Arena::FruitRush
                         | Arena::StopGo
@@ -224,6 +227,25 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                         g.input.cursor = None;
                         g.input.stick = Some(t);
                         trail_step(g, &state, i);
+                    }
+                    return;
+                }
+                if let Some(board) = g.session.beacon_state() {
+                    let view = floor::View::circuit(g.area, board.size);
+                    if let Some(i) = view.pick_circuit(local)
+                        && board.can_turn(i)
+                    {
+                        g.input.cursor = None;
+                        g.input.stick = Some(t);
+                    }
+                    return;
+                }
+                if arena == Arena::CrystalBounce {
+                    // The entire width, including the area below the paddle, is
+                    // available for steering without covering the ball.
+                    if g.screen == Screen::Run {
+                        g.input.stick = Some(t);
+                        steer_paddle(g, local.x);
                     }
                     return;
                 }
@@ -372,7 +394,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                 }
             }
             if let Some(t) = g.input.stick.filter(|t| t.id == id) {
-                if g.session.arena == Arena::RescueBoat {
+                if g.session.arena == Arena::CrystalBounce {
+                    steer_paddle(g, local.x);
+                } else if g.session.arena == Arena::RescueBoat {
                     steer_boat(g, local.x);
                 } else if g.session.arena == Arena::FireCrew {
                     aim_hose(g, local);
@@ -404,6 +428,15 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     }
                     return;
                 }
+                if let Some(board) = g.session.beacon_state() {
+                    let view = floor::View::circuit(g.area, board.size);
+                    if let Some(i) = view.pick_circuit(local)
+                        && view.pick_circuit(t.start) == Some(i)
+                    {
+                        turn_mirror(g, &board, i);
+                    }
+                    return;
+                }
                 if let Some(board) = g.session.traffic_state() {
                     let view = floor::View::circuit(g.area, board.size);
                     if let Some(i) = view.pick_car(local)
@@ -413,7 +446,9 @@ pub(super) fn pointer(g: &mut Game, ui: &hud::Hud, id: u64, point: Vec2, phase: 
                     }
                     return;
                 }
-                if g.session.arena == Arena::RescueBoat {
+                if g.session.arena == Arena::CrystalBounce {
+                    steer_paddle(g, local.x);
+                } else if g.session.arena == Arena::RescueBoat {
                     steer_boat(g, local.x);
                 }
                 if !t.moved
@@ -615,6 +650,20 @@ fn dispatch(g: &mut Game, i: u8) {
         g.input.next.tile = Some(i);
     }
 }
+fn turn_mirror(g: &mut Game, board: &rules::BeaconState, i: u8) {
+    if board.can_turn(i) && g.input.next.tile.is_none() {
+        g.start();
+        g.input.next.tile = Some(i);
+    }
+}
+
+fn steer_paddle(g: &mut Game, x: f32) {
+    let view = floor::View::golf(g.area);
+    let left = view.project([-4., 0.2, 0.]).x;
+    let right = view.project([4., 0.2, 0.]).x;
+    g.input.next.tile = Some(((x - left) * 100. / (right - left)).round().clamp(0., 100.) as u8);
+}
+
 fn steer_boat(g: &mut Game, x: f32) {
     let aim = floor::View::treasure(g.area).boat_target(x);
     g.input.next.tile = Some(((aim + 1.) * 50.).round() as u8);
@@ -809,6 +858,11 @@ pub fn step(
             .map(|b| (b.size, b.start))
             .or_else(|| {
                 g.session
+                    .beacon_state()
+                    .map(|s| (s.size, s.mirrors.trailing_zeros() as usize))
+            })
+            .or_else(|| {
+                g.session
                     .trail_state()
                     .map(|s| (s.size, s.path[s.count - 1] as usize))
             })
@@ -864,7 +918,7 @@ pub fn step(
             {
                 g.act(Act::Scoop(index as u8));
             }
-        } else if g.session.arena == Arena::RescueBoat {
+        } else if matches!(g.session.arena, Arena::RescueBoat | Arena::CrystalBounce) {
             if x != 0. || keys.just_pressed(Space) {
                 g.start();
             }
@@ -900,6 +954,8 @@ pub fn step(
                 if keys.just_pressed(Space) {
                     if let Some(trail) = g.session.trail_state() {
                         trail_step(g, &trail, tile as u8);
+                    } else if let Some(board) = g.session.beacon_state() {
+                        turn_mirror(g, &board, tile as u8);
                     } else {
                         g.start();
                         if g.session
@@ -966,6 +1022,16 @@ pub(super) fn advance(g: &mut Game, dt: f64) {
                 } else {
                     default()
                 };
+            } else if g.session.arena == Arena::CrystalBounce {
+                let dx = g.input.keys.x;
+                if dx != 0.
+                    && g.input.stick.is_none()
+                    && input.tile.is_none()
+                    && let Some(s) = g.session.crystal_state()
+                {
+                    input.tile =
+                        Some((50. + s.paddle * 12.5 + dx * 2.).round().clamp(0., 100.) as u8);
+                }
             } else if let Some(s) = g.session.boat_state() {
                 let dx = g.input.keys.x;
                 if dx != 0. && g.input.stick.is_none() && input.tile.is_none() {

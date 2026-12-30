@@ -8,6 +8,8 @@ fn new_cards_open_from_the_last_row_and_preserve_the_previous_pair() {
     let (mut g, _dir) = isolated();
     g.area.size = Vec2::new(410., 1000.);
     for arena in [
+        Arena::LightBeam,
+        Arena::CrystalBounce,
         Arena::FlowerTrail,
         Arena::FruitRush,
         Arena::MiniGolf,

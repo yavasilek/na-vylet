@@ -21,6 +21,35 @@ impl Controller {
             return Input::default();
         }
         let imperfect = matches!(self, Self::Delayed);
+        if let Some(board) = s.beacon_state() {
+            let delay = if imperfect { 95 } else { 34 };
+            let tile = if !s.tick.is_multiple_of(delay) {
+                None
+            } else if imperfect && (s.seed + u64::from(s.tick / delay)).is_multiple_of(4) {
+                (0..(board.size * board.size) as u8)
+                    .find(|i| board.can_turn(*i) && Some(*i) != board.target)
+            } else {
+                board.target
+            };
+            return Input {
+                tile,
+                ..Input::default()
+            };
+        }
+        if let Some(field) = s.crystal_state() {
+            let delay = if imperfect { 27 } else { 6 };
+            let tile = s.tick.is_multiple_of(delay).then(|| {
+                if imperfect {
+                    ((field.ball[0] + 4.) * 12.5).round().clamp(0., 100.) as u8
+                } else {
+                    field.target
+                }
+            });
+            return Input {
+                tile,
+                ..Input::default()
+            };
+        }
         if let Some(trail) = s.trail_state() {
             let interval = if imperfect { 30 } else { 14 };
             if s.tick.is_multiple_of(interval) {
@@ -412,6 +441,14 @@ fn main() {
     simulate(ArenaId::FruitRush);
     println!(
         "\nЭталон проводит пальцем через все видимые спелые плоды каждые 28 тиков. Неточный контроллер выбирает один плод каждые 44 тика и на каждой пятой попытке при наличии шишки задевает её."
+    );
+    simulate(ArenaId::LightBeam);
+    println!(
+        "\nЭталон поворачивает зеркало по подсказке каждые 34 тика. Неточный контроллер тратит 95 тиков на ход и каждую четвёртую попытку по возможности выбирает другое зеркало."
+    );
+    simulate(ArenaId::CrystalBounce);
+    println!(
+        "\nЭталон целится в точку перехвата каждые 6 тиков. Неточный контроллер следует за текущим положением мяча раз в 27 тиков."
     );
     println!(
         "\nВремя игрока фиксируется до ускоренного расчёта остальных участников. Прочерк означает отсутствие наблюдений. Эти данные характеризуют программные контроллеры. Для оценки сложности и удобства управления нужны игровые сеансы с людьми на телефоне."

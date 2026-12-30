@@ -158,6 +158,14 @@ impl Driver {
                 tile: g.trail_state().unwrap().target,
                 ..Input::default()
             },
+            LightBeam => Input {
+                tile: g.beacon_state().unwrap().target,
+                ..Input::default()
+            },
+            CrystalBounce => Input {
+                tile: Some(g.crystal_state().unwrap().target),
+                ..Input::default()
+            },
             FruitRush => {
                 let mask = g.fruit_state().unwrap().ripe_mask();
                 Input {
